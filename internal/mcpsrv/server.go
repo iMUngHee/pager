@@ -269,7 +269,7 @@ func (s *Server) handleList(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		// by construction. The provenance line sits directly under the line
 		// that names the sender, as in hook delivery, however long the body.
 		lines := deliver.BodyLines(m.Body)
-		fmt.Fprintf(&sb, "#%d [%s] %s -> %s: %s\n", m.ID, m.State(), deliver.SanitizeLabel(m.Sender), m.Alias, lines[0])
+		fmt.Fprintf(&sb, "#%d [%s] %s -> %s: %s\n", m.ID, m.State(), deliver.SanitizeLabel(m.Sender), deliver.CleanLine(m.Alias), lines[0])
 		if m.PauseReason != "" {
 			sb.WriteString("  " + deliver.PauseSummary(m.PauseReason) + "\n")
 		}

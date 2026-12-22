@@ -122,6 +122,8 @@ states the exact terms.
 | `pager send <name>@<peer> "…"` | Send to a session in another store, carried by a relay. |
 | `pager ls` | What came to me. |
 | `pager ls --waiting` | What nobody has picked up yet. |
+| `pager ls --json` | The same, whole, for an app to read. |
+| `pager read <id>` | Mark a message in my inbox as read. |
 | `pager inbox` | Which inboxes have mail waiting, across all sessions. |
 | `pager whoami` | Which session am I, and what is my name? |
 | `pager alias <name>` | Choose my own name. |

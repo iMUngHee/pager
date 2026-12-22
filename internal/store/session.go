@@ -12,6 +12,10 @@ import (
 // sessions may treat it as gone. Estimated, not measured.
 const DefaultStale = 12 * time.Hour
 
+// ToolHuman is the tool of a session that is a person's inbox rather than an
+// agent. It has no host process to bind, probe or wake.
+const ToolHuman = "human"
+
 // SessionRecord is what a hook knows about its own session.
 type SessionRecord struct {
 	ID string
@@ -31,7 +35,8 @@ type SessionRecord struct {
 	// HostClient, HostPid and HostStart bind the session to its host process.
 	// A zero HostPid means detection failed, in which case any existing
 	// binding is left alone rather than cleared — a hook that briefly cannot
-	// see its ancestry should not cost the session its attribution.
+	// see its ancestry should not cost the session its attribution. A ToolHuman
+	// record is the exception: it never holds a binding, so one is cleared.
 	HostClient string
 	HostPid    int
 	HostStart  int64
@@ -57,6 +62,11 @@ func (s *Store) RecordSession(ctx context.Context, rec SessionRecord) error {
 		purpose = rec.Purpose
 	}
 	now := s.Now()
+	// Whatever process attached a person's inbox is not that person's host, and
+	// taking its key would strip the agent session that does run under it.
+	if rec.Tool == ToolHuman {
+		rec.HostClient, rec.HostPid, rec.HostStart = "", 0, 0
+	}
 
 	return s.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
 		if rec.HostPid <= 1 {
@@ -72,6 +82,19 @@ func (s *Store) RecordSession(ctx context.Context, rec SessionRecord) error {
 				rec.ID, rec.Tool, rec.Root, pmRef, purpose, now)
 			if err != nil {
 				return fmt.Errorf("record session: %w", err)
+			}
+			if rec.Tool == ToolHuman {
+				if _, err := c.ExecContext(ctx, `
+					UPDATE sessions SET host_client = NULL, host_pid = NULL, host_start = NULL
+					 WHERE session_id = ?`, rec.ID); err != nil {
+					return fmt.Errorf("release host key: %w", err)
+				}
+				// A takeover matches on the alias's own copy of the tool, so a
+				// name kept from an earlier tool would stay open to its agents.
+				if _, err := c.ExecContext(ctx,
+					"UPDATE aliases SET tool = ? WHERE session_id = ?", ToolHuman, rec.ID); err != nil {
+					return fmt.Errorf("move names to the person: %w", err)
+				}
 			}
 			return nil
 		}

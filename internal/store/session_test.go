@@ -257,3 +257,51 @@ func TestRecordSessionRejectsEmptyID(t *testing.T) {
 		t.Error("recorded a session with no id, want an error")
 	}
 }
+
+// TestAPersonNeverHoldsAHostKey: an app attaches the person's inbox from
+// whatever process it happens to run under. Taking the host key there would
+// strip the agent session that really runs under that host of its attribution.
+func TestAPersonNeverHoldsAHostKey(t *testing.T) {
+	s, _ := newStore(t)
+	if err := s.RecordSession(t.Context(), hostRecord("agent")); err != nil {
+		t.Fatalf("record agent: %v", err)
+	}
+	person := hostRecord("person")
+	person.Tool = ToolHuman
+	if err := s.RecordSession(t.Context(), person); err != nil {
+		t.Fatalf("record person: %v", err)
+	}
+	if got := lookup(t, s, testPid, testStart); got != "agent" {
+		t.Errorf("host key resolves to %q, want the agent that held it", got)
+	}
+	if n := boundHosts(t, s, "person"); n != 0 {
+		t.Errorf("the person's row holds a host process")
+	}
+}
+
+// TestBecomingAPersonReleasesTheHost covers a row that was bound before it was
+// attached as a person: keeping the key would attribute an agent's sends to it.
+func TestBecomingAPersonReleasesTheHost(t *testing.T) {
+	s, _ := newStore(t)
+	if err := s.RecordSession(t.Context(), hostRecord("me")); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	if err := s.RecordSession(t.Context(), SessionRecord{ID: "me", Tool: ToolHuman, Root: "/tmp/workspace"}); err != nil {
+		t.Fatalf("record person: %v", err)
+	}
+	if n := boundHosts(t, s, "me"); n != 0 {
+		t.Errorf("the host binding survived becoming a person")
+	}
+}
+
+func boundHosts(t *testing.T, s *Store, session string) int {
+	t.Helper()
+	var n int
+	if err := s.DB().QueryRowContext(t.Context(), `
+		SELECT count(*) FROM sessions
+		 WHERE session_id = ? AND (host_client IS NOT NULL OR host_pid IS NOT NULL OR host_start IS NOT NULL)`,
+		session).Scan(&n); err != nil {
+		t.Fatalf("read host binding: %v", err)
+	}
+	return n
+}

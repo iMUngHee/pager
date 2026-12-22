@@ -21,15 +21,25 @@ type Listed struct {
 	Alias       string
 	Sender      string
 	// SrcPeer and SrcFrom mark mail imported from another store, as on Pending.
-	SrcPeer   string
-	SrcFrom   string
+	SrcPeer string
+	SrcFrom string
+	// OriginStore and OriginID name the message by where it was first written,
+	// which is the same in every store it is relayed to. ID is this store's own.
+	OriginStore string
+	OriginID    int64
+	// SenderSession is the local session that sent it, "" for anything else.
+	SenderSession string
+	// ReplyTo is a target that reaches the sender now — an alias, or name@peer —
+	// or "" when nothing does.
+	ReplyTo   string
 	Body      string
 	Hop       int
 	CreatedAt int64
 	// Delivered means a hook has injected this message into its recipient's
 	// context.
 	Delivered bool
-	// Seen means an agent pulled this message up in a listing of its own inbox.
+	// Seen means the message was read without a hook: an agent pulled it up in a
+	// listing of its own inbox, or `pager read` marked it.
 	//
 	// It is the other axis of having been read, and the two are independent:
 	// Delivered is what a hook pushed into a context, Seen is what an agent went
@@ -94,8 +104,8 @@ const (
 // undealtWith is what everything that says "waiting" means by it.
 //
 // The two axes are independent — delivered_at is set only by a hook confirming
-// an injection, listed_at only by an agent pulling the message up in a listing
-// of its own inbox — so neither alone answers "has anyone dealt with this". Both
+// an injection, listed_at only by MarkListed and MarkRead, for a recipient that
+// looked for itself — so neither alone answers "has anyone dealt with this". Both
 // filters share this one clause rather than spelling it twice, because the
 // sharing IS the nesting invariant the Filter doc above states: narrow expired
 // with the same condition and expired ⊂ waiting holds by construction.
@@ -130,7 +140,14 @@ func List(ctx context.Context, st *store.Store, session string, f Filter, lim Li
 		SELECT m.id, m.alias, COALESCE(m.sender_label, ''), COALESCE(m.src_peer, ''), COALESCE(m.src_from, ''),
 		       m.body, m.hop, m.created_at,
 		       m.delivered_at IS NOT NULL, m.listed_at IS NOT NULL, m.created_at < ?,
-		       m.task,m.event_kind,m.activity,m.progress,COALESCE(m.event_id,''),m.wake_note
+		       m.task,m.event_kind,m.activity,m.progress,COALESCE(m.event_id,''),m.wake_note,
+		       COALESCE(m.src_store, (SELECT id FROM store_identity)), COALESCE(m.src_id, m.id),
+		       COALESCE(m.sender_session, ''),
+		       CASE WHEN m.src_peer IS NULL
+		            THEN COALESCE((SELECT alias FROM aliases WHERE session_id = m.sender_session
+		                            ` + primaryAliasOrder + ` LIMIT 1), '')
+		            ELSE COALESCE((SELECT m.src_from || '@' || name FROM peers WHERE name = m.src_peer), '')
+		       END
 		  FROM messages m JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
 		 WHERE a.session_id = ?`
 	args := []any{windowStart, session}
@@ -153,7 +170,8 @@ func List(ctx context.Context, st *store.Store, session string, f Filter, lim Li
 	for rows.Next() {
 		var l Listed
 		if err := rows.Scan(&l.ID, &l.Alias, &l.Sender, &l.SrcPeer, &l.SrcFrom, &l.Body, &l.Hop, &l.CreatedAt,
-			&l.Delivered, &l.Seen, &l.Expired, &l.Task, &l.Kind, &l.Activity, &l.Progress, &l.EventID, &l.PauseReason); err != nil {
+			&l.Delivered, &l.Seen, &l.Expired, &l.Task, &l.Kind, &l.Activity, &l.Progress, &l.EventID, &l.PauseReason,
+			&l.OriginStore, &l.OriginID, &l.SenderSession, &l.ReplyTo); err != nil {
 			return nil, fmt.Errorf("list messages: %w", err)
 		}
 		out = append(out, l)
@@ -163,6 +181,9 @@ func List(ctx context.Context, st *store.Store, session string, f Filter, lim Li
 
 // MarkListed records that an agent pulled these messages up in a listing of its
 // own inbox, and reports how many rows that changed.
+//
+// MarkRead is its counterpart for a caller that names the messages; this one
+// trusts its ids to come from the caller's own listing.
 //
 // Only the MCP handler calls this, and the boundary is deliberate rather than a
 // convention to remember: `pager ls --session <id>` can list another session's
@@ -174,8 +195,8 @@ func List(ctx context.Context, st *store.Store, session string, f Filter, lim Li
 // Two clauses shape what gets written. listed_at IS NULL keeps the first
 // sighting rather than the latest: the meaningful fact is when a message first
 // came into view, and keeping it makes the column monotone. delivered_at IS NULL
-// gives the column one crisp meaning — listed_at is set exactly when an agent
-// looked at a row that was still undelivered — and a row already delivered when
+// gives the column one crisp meaning — listed_at is set exactly when its
+// recipient looked at a row that was still undelivered — and a row already delivered when
 // it was listed has no reader for the fact, since both narrowing filters exclude
 // it on delivered_at alone.
 //
@@ -212,6 +233,62 @@ func MarkListed(ctx context.Context, st *store.Store, ids []int64) (int64, error
 		return 0, fmt.Errorf("mark listed: %w", err)
 	}
 	return n, nil
+}
+
+// NotYoursError reports ids a caller tried to mark that are not in its inbox.
+// It does not say whether they exist elsewhere.
+type NotYoursError struct{ IDs []int64 }
+
+func (e *NotYoursError) Error() string {
+	ids := make([]string, len(e.IDs))
+	for i, id := range e.IDs {
+		ids[i] = fmt.Sprintf("#%d", id)
+	}
+	return "not in this session's inbox: " + strings.Join(ids, ", ") + " — nothing was marked"
+}
+
+// MarkRead records that session has read these messages, and reports how many
+// were not already recorded as dealt with.
+//
+// The ids come from outside, so ownership is checked in the same transaction
+// that marks: one id that is not in the session's inboxes refuses the whole
+// call. An id already read or delivered is accepted and left as it is, which
+// makes a repeated call safe.
+func MarkRead(ctx context.Context, st *store.Store, session string, ids []int64) (int64, error) {
+	var marked int64
+	err := st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
+		marked = 0
+		var foreign []int64
+		for _, id := range ids {
+			var mine bool
+			if err := c.QueryRowContext(ctx, `
+				SELECT EXISTS(SELECT 1 FROM messages m JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
+				               WHERE m.id = ? AND a.session_id = ?)`, id, session).Scan(&mine); err != nil {
+				return fmt.Errorf("check message owner: %w", err)
+			}
+			if !mine {
+				foreign = append(foreign, id)
+			}
+		}
+		if len(foreign) > 0 {
+			return &NotYoursError{IDs: foreign}
+		}
+		for _, id := range ids {
+			res, err := c.ExecContext(ctx, `
+				UPDATE messages SET listed_at = ?
+				 WHERE id = ? AND listed_at IS NULL AND delivered_at IS NULL`, st.Now(), id)
+			if err != nil {
+				return fmt.Errorf("mark read: %w", err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("mark read: %w", err)
+			}
+			marked += n
+		}
+		return nil
+	})
+	return marked, err
 }
 
 // SenderLabel is how a sender is shown to its recipient.
@@ -356,7 +433,7 @@ func FormatRoster(view RosterView, now int64, withPurpose bool) string {
 		}
 		fmt.Fprintln(tw, header)
 		for _, e := range view.Entries {
-			row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s", e.Name, e.Tool, e.Root, e.State.Host, ago(now, e.LastSeen), e.State.Thread)
+			row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s", CleanLine(e.Name), e.Tool, e.Root, e.State.Host, ago(now, e.LastSeen), e.State.Thread)
 			if withPurpose {
 				row += "\t" + e.Purpose
 			}

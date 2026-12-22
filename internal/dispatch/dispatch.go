@@ -27,6 +27,9 @@ type Request struct {
 	Label      string // how the recipient sees the sender; "" for the default
 	Human      bool   // operator assertion; never set by the MCP server
 	Automation string // local send-only producer
+	// ExpectSession is deliver.SendRequest's: the session that must still hold
+	// the target, or "" when any holder will do.
+	ExpectSession string
 
 	// Probe answers whether a recorded host is still running. nil means
 	// sessionref.AliveAt; tests hand in one that answers without a process.
@@ -50,7 +53,7 @@ type Result struct {
 
 // Head is the first line both front ends print for a send.
 func (r Result) Head() string {
-	return fmt.Sprintf("sent #%d to %s (hop %d, %s)", r.Sent.ID, r.Address, r.Sent.Hop, r.Sent.Origin)
+	return fmt.Sprintf("sent #%d to %s (hop %d, %s)", r.Sent.ID, deliver.CleanLine(r.Address), r.Sent.Hop, r.Sent.Origin)
 }
 
 // Send resolves req.Target, writes the message and reports on it.
@@ -80,6 +83,7 @@ func Send(ctx context.Context, st *store.Store, req Request) (Result, error) {
 		sent, err := deliver.Send(ctx, st, deliver.SendRequest{
 			Metadata: req.Metadata,
 			Alias:    address, Peer: addr.Peer, Body: req.Body, Sender: req.Sender, Label: label, Human: req.Human, Automation: req.Automation,
+			ExpectSession: req.ExpectSession,
 		})
 		if err != nil {
 			return Result{}, err
@@ -113,6 +117,7 @@ func Send(ctx context.Context, st *store.Store, req Request) (Result, error) {
 	sent, err := deliver.Send(ctx, st, deliver.SendRequest{
 		Metadata: req.Metadata,
 		Alias:    found.Alias, Body: req.Body, Sender: req.Sender, Label: label, Human: req.Human, Automation: req.Automation,
+		ExpectSession: req.ExpectSession,
 	})
 	if err != nil {
 		return Result{}, err
@@ -127,6 +132,15 @@ func Send(ctx context.Context, st *store.Store, req Request) (Result, error) {
 	}
 	if sent.Existing && sent.AlreadyRead {
 		res.Lines = append(res.Lines, "note: event was already recorded as read; no additional notification")
+		return res, nil
+	}
+
+	holderTool, err := deliver.SenderTool(ctx, st, found.SessionID)
+	if err != nil {
+		return res, err
+	}
+	if holderTool == store.ToolHuman {
+		res.Lines = append(res.Lines, "note: "+deliver.CleanLine(found.Alias)+" is a person's inbox — nothing to wake; they read it when they look")
 		return res, nil
 	}
 
@@ -167,7 +181,7 @@ func Send(ctx context.Context, st *store.Store, req Request) (Result, error) {
 		switch woke.Outcome {
 		case wake.Woken, wake.Coalesced:
 		case wake.Refused:
-			res.Lines = append(res.Lines, "note: "+found.Alias+" has a live inbox but refused the poke ("+woke.Via+
+			res.Lines = append(res.Lines, "note: "+deliver.CleanLine(found.Alias)+" has a live inbox but refused the poke ("+woke.Via+
 				") and its recorded host is gone — the message waits. This usually means the host's messaging contract changed.")
 			return res, nil
 		default:

@@ -47,7 +47,7 @@ func Render(b Batch) string {
 			sb.WriteString("\n")
 		}
 		if m.OriginalRunes > 0 {
-			fmt.Fprintf(&sb, "  (truncated; the original was %d characters)\n", m.OriginalRunes)
+			fmt.Fprintf(&sb, "  (truncated; the original was %d characters — read it whole with msg_list)\n", m.OriginalRunes)
 		}
 	}
 
@@ -87,8 +87,9 @@ func RenderOrphanHint(orphans []Orphan) string {
 	var sb strings.Builder
 	sb.WriteString("pager: an inbox in this workspace is offline with mail waiting.\n")
 	for _, o := range orphans {
+		name := CleanLine(o.Alias)
 		fmt.Fprintf(&sb, "  %s — %s undelivered. To take it over: pager claim %s\n",
-			o.Alias, plural(o.Pending, "message"), o.Alias)
+			name, plural(o.Pending, "message"), name)
 	}
 	return sb.String()
 }

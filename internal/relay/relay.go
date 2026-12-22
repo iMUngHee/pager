@@ -572,6 +572,13 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 		if err := advance(); err != nil {
 			return err
 		}
+		holderTool, err := sessionTool(ctx, c, holder)
+		if err != nil {
+			return fmt.Errorf("read recipient tool: %w", err)
+		}
+		if holderTool == store.ToolHuman {
+			return answer(StatusImported, "") // nothing to poke
+		}
 		to = recipient{session: holder, alias: target, label: label + " on " + peer, tool: normalizeTool(rec.Tool)}
 		return answer(StatusImported, "")
 	})

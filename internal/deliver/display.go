@@ -42,7 +42,7 @@ func clean(s string, limit int) string {
 			b.WriteString(`\r`)
 		case r == '\t':
 			b.WriteString(`\t`)
-		case unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || unicode.In(r, unicode.Cf):
+		case reshapesLine(r):
 			fmt.Fprintf(&b, `\u%04x`, r)
 		default:
 			b.WriteRune(r)
@@ -50,6 +50,13 @@ func clean(s string, limit int) string {
 		n++
 	}
 	return b.String()
+}
+
+// reshapesLine reports whether r could end a line or change how the rest of it
+// reads: control characters, the Unicode line separators, and format characters
+// such as bidirectional overrides.
+func reshapesLine(r rune) bool {
+	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || unicode.In(r, unicode.Cf)
 }
 
 // ProvenanceLine is the line pager writes under a message that arrived from

@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/iMUngHee/pager/internal/sessionref"
 	"github.com/iMUngHee/pager/internal/store"
 	"github.com/iMUngHee/pager/internal/version"
+	"github.com/iMUngHee/pager/internal/wake"
 )
 
 // command is one pager subcommand. This table is the single source of truth
@@ -38,11 +40,12 @@ type command struct {
 }
 
 var commands = []command{
-	{"send", "<target> <body> [--human | --automation <name>] [--session <id>] [--label <name>]", "Leave a message for another session", send},
+	{"send", "<target> <body> [--human | --automation <name>] [--session <id>] [--label <name>] [--expect-session <id>] [--json]", "Leave a message for another session", send},
 	{"attach", "[--session <id>] [--tool <tool>] [--root <dir>] [--pm-ref <ref>]", "Register this session as a delivery target", attach},
 	{"alias", "<name> [--session <id>]", "Point a short name at a session", alias},
 	{"claim", "<name> [--session <id>] [--allow-unknown]", "Take over an unheld or proven-gone inbox", claim},
-	{"ls", "[--waiting] [--expired] [--session <id>]", "List messages addressed to this session", list},
+	{"ls", "[--waiting] [--expired] [--json] [--session <id>]", "List messages addressed to this session", list},
+	{"read", "<id>... [--session <id>]", "Mark messages in this session's inbox as read", read},
 	{"inbox", "", "List every inbox with mail waiting in it", inbox},
 	{"who", "[--all]", "List recent or runtime-confirmed sessions; --all includes history", who},
 	{"whoami", "[--session <id>]", "Show the session this invocation resolves to", whoami},
@@ -99,6 +102,8 @@ func send(args []string) error {
 	activity := fs.String("activity", "unknown", "working, idle, or unknown; only affirm idle when no work is running")
 	progress := fs.String("progress", "", "real tool/test/artifact checkpoint, not a per-message counter")
 	event := fs.String("event", "", "stable event ID for retry idempotency")
+	expect := fs.String("expect-session", "", "send only if this session still holds the name; otherwise store nothing and exit 4")
+	asJSON := fs.Bool("json", false, "print the result as one JSON object")
 	if err := fs.Parse(permute(fs, args)); err != nil {
 		return err
 	}
@@ -114,15 +119,21 @@ func send(args []string) error {
 	}
 	defer st.Close()
 
-	var automationFlag, conflictingFlag bool
+	var automationFlag, conflictingFlag, expectFlag bool
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "automation" {
 			automationFlag = true
+		}
+		if f.Name == "expect-session" {
+			expectFlag = true
 		}
 		if f.Name == "session" || f.Name == "human" || f.Name == "label" {
 			conflictingFlag = true
 		}
 	})
+	if expectFlag && *expect == "" {
+		return errors.New("--expect-session needs a session id; leave it out to send to whoever holds the name")
+	}
 	var sender string
 	if automationFlag {
 		if *automation == "" || conflictingFlag {
@@ -142,8 +153,12 @@ func send(args []string) error {
 	res, err := dispatch.Send(ctx, st, dispatch.Request{
 		Metadata: deliver.Metadata{Task: *task, Kind: *kind, Activity: *activity, Progress: *progress, EventID: *event},
 		Target:   target, Body: body, Sender: sender, Label: *label, Human: *human, Automation: *automation,
+		ExpectSession: *expect,
 	})
 	if res.Sent.ID != 0 { // stored, even if reporting on it failed
+		if *asJSON {
+			return errors.Join(printJSON(newSentJSON(res)), err)
+		}
 		fmt.Println(res.Head())
 		for _, line := range res.Lines {
 			fmt.Println(line)
@@ -225,6 +240,7 @@ func list(args []string) error {
 	session := fs.String("session", "", "session id to list for")
 	waiting := fs.Bool("waiting", false, "show only messages not delivered yet")
 	expired := fs.Bool("expired", false, "show only messages past the automatic delivery window")
+	asJSON := fs.Bool("json", false, "print whole messages as a JSON array")
 	if err := fs.Parse(permute(fs, args)); err != nil {
 		return err
 	}
@@ -244,6 +260,9 @@ func list(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *asJSON {
+		return printJSON(newListedJSON(messages))
+	}
 	if len(messages) == 0 {
 		fmt.Println("nothing here")
 		return nil
@@ -252,7 +271,7 @@ func list(args []string) error {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tINBOX\tFROM\tSTATE\tBODY")
 	for _, m := range messages {
-		fmt.Fprintf(tw, "#%d\t%s\t%s\t%s\t%s\n", m.ID, m.Alias, deliver.SanitizeLabel(m.Sender), m.State(), firstLine(m.Body))
+		fmt.Fprintf(tw, "#%d\t%s\t%s\t%s\t%s\n", m.ID, deliver.CleanLine(m.Alias), deliver.SanitizeLabel(m.Sender), m.State(), firstLine(m.Body))
 		if m.PauseReason != "" {
 			fmt.Fprintf(tw, "\t\t\t\t%s\n", deliver.PauseSummary(m.PauseReason))
 		}
@@ -263,6 +282,50 @@ func list(args []string) error {
 		}
 	}
 	return tw.Flush()
+}
+
+// read marks messages in this session's inbox as read.
+//
+// It is separate from ls so that looking never consumes mail: an app lists as
+// often as it likes and marks only what a person opened.
+func read(args []string) error {
+	fs := flag.NewFlagSet("read", flag.ContinueOnError)
+	session := fs.String("session", "", "session id whose inbox holds the messages")
+	if err := fs.Parse(permute(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return errors.New("usage: pager read <id>... [--session <id>]")
+	}
+	ids := make([]int64, fs.NArg())
+	for i, arg := range fs.Args() {
+		id, err := strconv.ParseInt(strings.TrimPrefix(arg, "#"), 10, 64)
+		if err != nil || id < 1 {
+			return fmt.Errorf("%q is not a message id", arg)
+		}
+		ids[i] = id
+	}
+
+	ctx := context.Background()
+	st, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	owner, err := resolveSession(ctx, st, *session)
+	if err != nil {
+		return err
+	}
+	n, err := deliver.MarkRead(ctx, st, owner, ids)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%d message(s) marked as read\n", n)
+	if err := wake.ClearCodexQueue(ctx, st, owner); err != nil {
+		fmt.Printf("note: pending wake cleanup was deferred (%v)\n", err)
+	}
+	return nil
 }
 
 // inbox shows every inbox with mail waiting in it, across the whole store.
@@ -306,7 +369,7 @@ func inbox(args []string) error {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "INBOX\tWAITING\tHOST")
 	for _, b := range boxes {
-		fmt.Fprintf(tw, "%s\t%d\t%s\n", b.Alias, b.Waiting,
+		fmt.Fprintf(tw, "%s\t%d\t%s\n", deliver.CleanLine(b.Alias), b.Waiting,
 			deliver.HostState(sessionref.Alive(sessionref.Instance{Pid: b.HostPid, Start: b.HostStart})))
 	}
 	return tw.Flush()
@@ -421,7 +484,7 @@ func hookCmd(args []string) error {
 func attach(args []string) error {
 	fs := flag.NewFlagSet("attach", flag.ContinueOnError)
 	session := fs.String("session", "", "session id (required unless PAGER_SESSION is set)")
-	tool := fs.String("tool", "", "host tool: claude or codex (default: the detected host)")
+	tool := fs.String("tool", "", "host tool: claude or codex, or human for a person's inbox (default: the detected host)")
 	root := fs.String("root", "", "workspace root (default: the working directory)")
 	pmRef := fs.String("pm-ref", "", "optional KEY/id to address this session by")
 	if err := fs.Parse(permute(fs, args)); err != nil {
@@ -443,6 +506,12 @@ func attach(args []string) error {
 	// use that tier to learn its own identity.
 	if ref.Source != sessionref.SourceFlag && ref.Source != sessionref.SourceEnv {
 		return errors.New("attach needs an explicit session: pass --session or set PAGER_SESSION")
+	}
+
+	// Hooks plant PAGER_SESSION in what an agent runs. Taking a person's inbox
+	// from it would turn that agent's own session into the inbox.
+	if *tool == store.ToolHuman && ref.Source != sessionref.SourceFlag {
+		return errors.New("--tool human needs an explicit --session")
 	}
 
 	rec := store.SessionRecord{
@@ -481,10 +550,10 @@ func attach(args []string) error {
 	case err != nil:
 		fmt.Printf("warning: this session has no name yet: %v\n", err)
 	case name != "":
-		fmt.Printf("name:     %s\n", name)
+		fmt.Printf("name:     %s\n", deliver.CleanLine(name))
 	}
 
-	if !ref.Host.Valid() {
+	if !ref.Host.Valid() && rec.Tool != store.ToolHuman {
 		fmt.Println("warning: no host process detected — this session is reachable only via --session or PAGER_SESSION")
 	}
 	return nil
@@ -573,7 +642,7 @@ func whoami(args []string) error {
 		fmt.Println("name:    none — it is assigned once a hook runs with the host detected")
 		return nil
 	}
-	fmt.Printf("name:    %s\n", name)
+	fmt.Printf("name:    %s\n", deliver.CleanLine(name))
 	return nil
 }
 
@@ -590,14 +659,25 @@ func versionCmd(args []string) error {
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "pager: %v\n", err)
-		// The relay commands are driven by a transport rather than a person,
-		// and it needs to tell a cut stream it may simply retry (3) from a
-		// refusal someone has to look at (2). Everything else stays 1.
-		var exit *relay.ExitError
-		if errors.As(err, &exit) {
-			os.Exit(exit.Code)
-		}
-		os.Exit(1)
+		os.Exit(exitCode(err))
+	}
+}
+
+// exitCode is the status a failed command ends with.
+//
+// The relay commands are driven by a transport rather than a person, and it
+// needs to tell a cut stream it may simply retry (3) from a refusal someone has
+// to look at (2). An app answering for a person needs to tell a recipient that
+// changed (4), which only the person can settle. Everything else is 1.
+func exitCode(err error) int {
+	var exit *relay.ExitError
+	switch {
+	case errors.As(err, &exit):
+		return exit.Code
+	case errors.Is(err, deliver.ErrHolderChanged):
+		return 4
+	default:
+		return 1
 	}
 }
 

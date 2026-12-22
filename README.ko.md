@@ -116,6 +116,8 @@ pager whoami                       # 내 세션과 내 이름
 | `pager send <이름>@<peer> "…"` | 다른 저장소의 세션에게 보내기 (relay가 실어 나른다) |
 | `pager ls` | 내 앞으로 온 것 |
 | `pager ls --waiting` | 아직 아무도 챙기지 않은 것 |
+| `pager ls --json` | 앱이 읽을 수 있도록 본문 전체를 JSON으로 |
+| `pager read <id>` | 내 수신함의 메시지를 읽음으로 표시 |
 | `pager inbox` | 세션 무관, 메일이 밀려 있는 수신함 전부 |
 | `pager whoami` | 내 세션과 내 이름 |
 | `pager alias <이름>` | 이름 직접 정하기 |

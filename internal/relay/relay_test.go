@@ -1378,3 +1378,29 @@ func TestRelayInRefusesAnOverlongLineNamingItself(t *testing.T) {
 		t.Errorf("overlong line: %+v exit %d, want one refusal naming store %s", rs, code, b.id)
 	}
 }
+
+// TestRelayInDoesNotPokeAPerson is the relay half of the rule dispatch keeps
+// for local mail.
+func TestRelayInDoesNotPokeAPerson(t *testing.T) {
+	t.Setenv("PAGER_WAKE", "on")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	a, b := pair(t)
+	session(t, a, "s-sape", "sape")
+	session(t, b, "p", "me")
+	if err := b.st.RecordSession(t.Context(), store.SessionRecord{ID: "p", Tool: store.ToolHuman}); err != nil {
+		t.Fatal(err)
+	}
+	sendRemote(t, a, "s-sape", "me", "one")
+
+	var diag bytes.Buffer
+	if err := In(t.Context(), b.st, "mac", bytes.NewReader(out(t, a)), io.Discard, &diag); err != nil {
+		t.Fatalf("relay in: %v", err)
+	}
+	if n := count(t, b, "SELECT count(*) FROM messages WHERE alias = 'me'"); n != 1 {
+		t.Fatalf("%d messages imported, want 1", n)
+	}
+	if diag.Len() != 0 {
+		t.Errorf("a wake was attempted for a person: %s", diag.String())
+	}
+}

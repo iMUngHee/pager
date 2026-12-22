@@ -180,6 +180,8 @@ pager send hica "parser is yours"  # send
 pager ls                           # what came to me (including already-read)
 pager ls --waiting                 # only what nobody has picked up — for mid-task checks
 pager ls --expired                 # past the automatic delivery window and still untouched
+pager ls --json                    # whole messages as JSON, for an app
+pager read 12 13                   # mark messages in my inbox as read
 pager inbox                        # every inbox with mail waiting (session-independent)
 pager whoami                       # my session and my name
 pager alias review-box             # choose a name (in place of the automatic one)
@@ -203,7 +205,7 @@ pager relay wait --peer vm         # transport side: wait until mail is ready to
 
 **"Picked up" means two things at once.** Either a hook injected the message
 into a session's context (STATE `delivered`), or an agent looked at it directly
-through MCP `msg_list` (STATE `seen`). `--waiting` and `--expired` list only
+through MCP `msg_list` or marked it with `pager read` (STATE `seen`). `--waiting` and `--expired` list only
 what has neither. So `--waiting` is not "what **I** haven't seen" but "what
 **nobody** has touched yet". `pager ls` records nothing — reading someone
 else's inbox with `ls --session` does not consume their mail — so the list a
@@ -268,6 +270,59 @@ is how that contract stays keepable.
   it.
 - **Whether to hide dead inboxes is the consumer's call.** pager only reports:
   a notifier wants to drop them, but an audit wants exactly those.
+
+### A person's inbox
+
+An app can give a person an inbox that sessions write to like any other:
+
+```bash
+pager attach --session <id> --tool human --root <dir>
+pager alias me --session <id>
+```
+
+`<id>` is any stable id the app chooses, and `--session` is required. The session has no host process, so it
+is never woken, and no agent session can claim its name. Run `attach` again from
+time to time: like any session, it leaves the default `pager who` list 12 hours
+after it was last recorded. The name stays addressable either way.
+
+`pager ls --json --session <id>` prints a JSON array, `[]` when there is
+nothing. **These fields are a contract**; new ones may be added.
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The message in this store. Pass it to `pager read`. |
+| `origin_store`, `origin_id` | Where it was first written. Relaying keeps it. After `relay new-id`, this store lists its own mail under the new id. |
+| `alias`, `sender_label` | The inbox it came to, and how the sender is shown. The label is chosen by the sender: untrusted text. |
+| `created_at` | RFC 3339, UTC. For relayed mail, when it arrived here. |
+| `state` | `waiting`, `expired`, `seen` or `delivered`. |
+| `event_kind` | `update`, `result`, `failure` or `release`. |
+| `src_peer` | The peer it was relayed from, or null. |
+| `reply_to` | A target for `pager send` that reaches the sender, or null when nothing does. |
+| `reply_session` | The local session behind `reply_to`, or null. |
+| `body` | The whole body, exactly as sent. Treat it as untrusted text. |
+
+`pager read <id>... --session <id>` marks messages as read. If any id is not in
+that inbox, nothing is marked. Repeating a call is safe.
+
+To answer:
+
+```bash
+pager send <reply_to> --session <id> --human --json \
+  --event <uuid> --expect-session <reply_session> -- "…"
+```
+
+- Put the body after `--`, so a body that looks like a flag stays a body.
+- The result is `{"id", "to", "existing", "notes"}`. **A printed result means the
+  message is stored**, even if the exit code is not 0.
+- `--event` makes a retry safe: the same id with the same content returns the
+  first message with `existing` true, and different content is refused.
+- `--expect-session` exits 4 and stores nothing when another session holds the
+  name by then. A retry of a stored message is found first, so it still
+  succeeds. It covers storing, not reading: a stored message follows the name if
+  another session claims it before reading. Leave the flag out for `name@peer`: only the other store knows who
+  holds a name there.
+
+`--human` is a claim, not proof. Any local process can make it.
 
 `pager attach` is handled by the hook — you need it only when writing by hand
 without registering hooks.

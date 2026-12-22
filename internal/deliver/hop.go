@@ -34,6 +34,9 @@ var (
 	// leaves, because a message dropped after it had committed a sequence
 	// number would leave a gap the other store waits on forever.
 	ErrBodyTooLarge = errors.New("message body is too large to relay")
+	// ErrHolderChanged refuses a send whose name is no longer held by the
+	// session it was written for. Nothing is stored.
+	ErrHolderChanged = errors.New("the name is held by a different session than expected; nothing was sent")
 )
 
 // Limits on what a remote send puts into its relay record. Every field the
@@ -66,6 +69,11 @@ type SendRequest struct {
 	Label      string // how the recipient sees the sender
 	Human      bool   // operator assertion: send as human-origin, breaking the chain
 	Automation string // local send-only producer; independent of session identity
+	// ExpectSession, when set, is the session that must still hold Alias. It is
+	// compared inside the transaction that writes, so a name that moved between
+	// reading a message and answering it stores nothing. Once stored, the
+	// message belongs to the name like any other and follows a later claim.
+	ExpectSession string
 }
 
 // Sent reports what was written.
@@ -102,6 +110,9 @@ func Send(ctx context.Context, st *store.Store, req SendRequest) (Sent, error) {
 		return Sent{}, ErrUnattributed
 	}
 	if req.Peer != "" {
+		if req.ExpectSession != "" {
+			return Sent{}, errors.New("send: the expected session cannot be checked in another store")
+		}
 		if !strings.HasSuffix(req.Alias, "@"+req.Peer) {
 			return Sent{}, fmt.Errorf("send: %q is not an address on peer %q", req.Alias, req.Peer)
 		}
@@ -152,6 +163,9 @@ func Send(ctx context.Context, st *store.Store, req SendRequest) (Sent, error) {
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
+		}
+		if req.ExpectSession != "" && recipient != req.ExpectSession {
+			return fmt.Errorf("%w: %s", ErrHolderChanged, CleanLine(req.Alias))
 		}
 
 		// A remote send takes the next number of the peer's current link

@@ -119,6 +119,7 @@ func PresenceOf(ctx context.Context, st *store.Store, t Target, probe HostProbe,
 // elsewhere cannot take it however willing. pager who is named because the
 // sender's real next move is usually to address someone who can answer now.
 func (p Presence) Note(alias string) string {
+	alias = CleanLine(alias)
 	switch p {
 	case PresenceUnheld:
 		return "note: nothing holds " + alias + " — the message waits until a session claims that name"

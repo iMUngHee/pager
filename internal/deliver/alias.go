@@ -34,6 +34,10 @@ var ErrNoTarget = errors.New("no alias matches")
 // ErrAliasHasAt refuses a new alias containing '@', which addresses a peer.
 var ErrAliasHasAt = errors.New("an alias cannot contain '@' — name@peer addresses a session in another store")
 
+// ErrAliasUnprintable refuses a new alias that could not be shown as itself on
+// one line.
+var ErrAliasUnprintable = errors.New("an alias cannot contain control, line-breaking or invisible formatting characters")
+
 // AmbiguousError reports a reference that matched several aliases. Picking one
 // would deliver to the wrong session, so resolution fails and hands back the
 // candidates for the sender to choose from.
@@ -43,7 +47,11 @@ type AmbiguousError struct {
 }
 
 func (e *AmbiguousError) Error() string {
-	return fmt.Sprintf("%q matches %d aliases: %s", e.Ref, len(e.Candidates), strings.Join(e.Candidates, ", "))
+	names := make([]string, len(e.Candidates))
+	for i, name := range e.Candidates {
+		names[i] = CleanLine(name)
+	}
+	return fmt.Sprintf("%q matches %d aliases: %s", e.Ref, len(names), strings.Join(names, ", "))
 }
 
 // targetTiers are tried in order. Exact matches come before fuzzy ones so that
@@ -249,10 +257,16 @@ func matchTargets(ctx context.Context, st *store.Store, query string, args ...an
 // session in another store, and a local alias spelled the same way would make
 // that address mean two things. Aliases created before this rule keep working —
 // ClaimAlias still takes them over — but no new one can be made.
+//
+// So is a name that could break the line it is printed on: aliases stand in
+// lines pager writes itself, next to text it marks as someone else's.
 func SetAlias(ctx context.Context, st *store.Store, alias, session string) (bool, error) {
 	alias = strings.TrimSpace(alias)
 	if strings.Contains(alias, "@") {
 		return false, fmt.Errorf("%w: %q", ErrAliasHasAt, alias)
+	}
+	if strings.ContainsFunc(alias, reshapesLine) {
+		return false, fmt.Errorf("%w: %q", ErrAliasUnprintable, alias)
 	}
 	res, err := st.Exec(ctx, `
 		INSERT INTO aliases(alias, session_id, root, tool, updated_at)

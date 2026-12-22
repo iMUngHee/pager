@@ -18,6 +18,42 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.9.0 — 2026-12-22
+
+A person can hold an inbox, and an app can serve it through the CLI.
+
+### Added
+
+- `pager attach --tool human` registers a person's inbox. It never binds a host
+  process, so attaching it from inside an agent session leaves that session's
+  binding alone. It requires an explicit `--session`.
+- `pager ls --json` prints whole messages, with the address that answers each
+  one and an identity (`origin_store`, `origin_id`) that relaying keeps.
+- `pager read <id>...` marks messages in this session's inbox as read. One id
+  from another inbox refuses the whole call.
+- `pager send --json` prints the stored message's id. `--expect-session <id>`
+  stores nothing and exits 4 when another session holds the name by then.
+
+### Changed
+
+- Mail for a person never triggers a wake, locally or over the relay. The sender
+  is told that the inbox belongs to a person.
+- When hook delivery truncates a body, it now says to read the original with
+  `msg_list`.
+
+### Fixed
+
+- `pager alias` refuses control, line-breaking and invisible formatting
+  characters. A name holding a line break could make `msg_list` and other
+  listings print a line that looked like pager's own. Names saved earlier keep
+  working and are escaped when shown.
+
+### Upgrading
+
+No schema or relay protocol change, so an older binary can still open the store
+and relay with this one. An older binary still tries to wake a person's inbox,
+which fails harmlessly. Restart MCP servers to pick up the `msg_list` fix.
+
 ## 0.8.1 — 2026-11-17
 
 ### Changed

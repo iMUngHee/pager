@@ -137,7 +137,7 @@ func AddPeer(ctx context.Context, st *store.Store, name, storeID string) (Peer, 
 				rows.Close()
 				return fmt.Errorf("read aliases: %w", err)
 			}
-			shadowing = append(shadowing, a)
+			shadowing = append(shadowing, CleanLine(a))
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {

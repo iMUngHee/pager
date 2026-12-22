@@ -211,6 +211,7 @@ func PokeBody(alias, label, tool string) string {
 // host's receipt goes elsewhere — so no line may say what the peer then did.
 // TestDescribeDoesNotClaimThePeerActed pins the Woken line for that reason.
 func Describe(r Result, alias string) string {
+	alias = deliver.CleanLine(alias)
 	switch r.Outcome {
 	case Woken:
 		return "poked " + alias + " (" + r.Via + ") — written to its inbox; its own hook is what delivers"

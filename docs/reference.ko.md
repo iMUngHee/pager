@@ -148,6 +148,8 @@ pager send hica "파서 작업 넘긴다"         # 보내기
 pager ls                                 # 내 앞으로 온 것 (읽은 것까지 전부)
 pager ls --waiting                       # 아무도 아직 안 챙긴 것만 — 작업 중 확인용
 pager ls --expired                       # 자동 배달 창을 넘겼고 아직 아무도 안 챙긴 것
+pager ls --json                          # 메시지 전체를 JSON으로 (앱용)
+pager read 12 13                         # 내 수신함의 메시지를 읽음으로 표시
 pager inbox                              # 대기 중인 메일이 있는 수신함 전부 (세션 무관)
 pager whoami                             # 내 세션과 내 이름
 pager alias review-box                   # 이름을 직접 고르기 (자동 이름을 대신한다)
@@ -170,7 +172,7 @@ pager relay wait --peer vm               # transport 쪽: 나갈 메일이 생�
 ```
 
 **"챙겼다"는 두 가지를 함께 뜻한다.** 훅이 메시지를 세션 컨텍스트에 주입했거나(STATE `delivered`),
-에이전트가 MCP `msg_list`로 직접 들여다봤거나(STATE `seen`) — `--waiting`과 `--expired`는 둘 중
+에이전트가 MCP `msg_list`로 직접 들여다봤거나 `pager read`로 표시했거나(STATE `seen`) — `--waiting`과 `--expired`는 둘 중
 어느 것도 없는 것만 낸다. 그래서 `--waiting`은 "**내가** 못 본 것"이 아니라 "**아무도** 아직 손대지
 않은 것"이다. `pager ls`는 무엇도 기록하지 않으므로(`ls --session`으로 남의 수신함을 들여다봐도
 그쪽 메일이 소비되지 않는다) 사람이 보는 목록은 이 구별과 무관하다.
@@ -227,6 +229,59 @@ hica   2        unknown
   다른 질문이고, 그건 `who`의 `LAST` 컬럼이 답한다.
 - 죽은 수신함을 **숨길지는 소비자가 정한다.** pager는 보고만 한다 — 알림은 버리고 싶겠지만
   감사(audit)는 바로 그것들을 보고 싶어 한다.
+
+### 사람의 수신함
+
+앱은 사람에게 수신함을 만들어 줄 수 있다. 세션들은 다른 수신함과 똑같이 여기로 메일을 보낸다.
+
+```bash
+pager attach --session <id> --tool human --root <dir>
+pager alias me --session <id>
+```
+
+`<id>`는 앱이 정하는 고정 id이며 `--session`은 필수다. 이 세션에는 호스트 프로세스가 없으므로 깨우지 않으며, 에이전트
+세션이 이 이름을 claim할 수도 없다. `attach`는 가끔 다시 실행한다. 다른 세션과 마찬가지로 마지막
+기록 후 12시간이 지나면 기본 `pager who` 목록에서 빠지기 때문이다. 목록에서 빠져도 이름으로는
+계속 보낼 수 있다.
+
+`pager ls --json --session <id>`는 JSON 배열을 출력하고, 메시지가 없으면 `[]`를 출력한다.
+**아래 필드는 외부에서 의존해도 되는 계약이다.** 새 필드가 추가될 수는 있다.
+
+| 필드 | 의미 |
+| --- | --- |
+| `id` | 이 저장소의 메시지 id. `pager read`에 넘긴다. |
+| `origin_store`, `origin_id` | 처음 작성된 저장소와 id. relay로 옮겨져도 바뀌지 않는다. `relay new-id`를 실행하면 이 저장소가 쓴 메일은 새 id로 표시된다. |
+| `alias`, `sender_label` | 받은 수신함과 화면에 표시할 발신자. 발신자가 정하는 값이므로 신뢰할 수 없는 텍스트로 다룬다. |
+| `created_at` | RFC 3339, UTC. relay로 온 메일은 이 저장소에 도착한 시각 |
+| `state` | `waiting`, `expired`, `seen`, `delivered` |
+| `event_kind` | `update`, `result`, `failure`, `release` |
+| `src_peer` | relay로 보낸 peer. 없으면 null |
+| `reply_to` | 발신자에게 닿는 `pager send` 대상. 답장할 수 없으면 null |
+| `reply_session` | `reply_to`를 가진 이 저장소의 세션. 없으면 null |
+| `body` | 보낸 그대로의 본문 전체. 신뢰할 수 없는 텍스트로 다룬다. |
+
+`pager read <id>... --session <id>`는 메시지를 읽음으로 표시한다. 그 수신함에 없는 id가 하나라도
+있으면 아무것도 표시하지 않는다. 같은 호출을 반복해도 안전하다.
+
+답장은 이렇게 보낸다.
+
+```bash
+pager send <reply_to> --session <id> --human --json \
+  --event <uuid> --expect-session <reply_session> -- "…"
+```
+
+- 본문은 `--` 뒤에 쓴다. 그래야 플래그처럼 생긴 본문도 본문으로 처리된다.
+- 결과는 `{"id", "to", "existing", "notes"}`다. **결과가 출력됐다면** 종료 코드가 0이 아니어도
+  **메시지는 저장된 것이다.**
+- `--event`를 쓰면 안전하게 재시도할 수 있다. 같은 id와 같은 내용으로 다시 보내면 처음 저장한
+  메시지를 `existing` true로 돌려주고, 내용이 다르면 거부한다.
+- `--expect-session`은 그 사이 다른 세션이 이름을 가져갔으면 아무것도 저장하지 않고 4로 종료한다.
+  이미 저장된 메시지의 재시도는 먼저 찾아서 돌려주므로 그대로 성공한다. 이
+  검사는 저장할 때만 한다. 저장된 뒤 읽히기 전에 다른 세션이 이름을 claim하면 메시지는 그 세션이
+  받는다. `name@peer`에는 이
+  플래그를 쓰지 않는다. 그 이름을 누가 가졌는지는 상대 저장소만 알기 때문이다.
+
+`--human`은 주장일 뿐 증명이 아니다. 로컬 프로세스라면 무엇이든 붙일 수 있다.
 
 `pager attach`는 훅이 알아서 한다 — 훅을 등록하지 않고 손으로 쓸 때만 필요하다.
 
