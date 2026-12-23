@@ -3,6 +3,8 @@ package deliver
 import (
 	"strings"
 	"testing"
+
+	"github.com/iMUngHee/pager/internal/store/storetest"
 )
 
 // TestRenderEscapesRelayedSender: the header line is the one place a sender's
@@ -44,8 +46,8 @@ func TestRenderEscapesRelayedSender(t *testing.T) {
 // (Candidates, then Render) and the listing. A local message whose label
 // imitates the provenance text gets no provenance line.
 func TestRelayedProvenanceOnBothReadPaths(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "s1", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "s1", workspace, "")
 	mustSetAlias(t, st, "kipa", "s1")
 
 	if _, err := st.DB().ExecContext(t.Context(), `

@@ -24,6 +24,9 @@ import (
 	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/hookio"
 	"github.com/iMUngHee/pager/internal/mcpsrv"
+	"github.com/iMUngHee/pager/internal/peers"
+	"github.com/iMUngHee/pager/internal/presence"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/relay"
 	"github.com/iMUngHee/pager/internal/sessionref"
 	"github.com/iMUngHee/pager/internal/store"
@@ -189,7 +192,7 @@ func alias(args []string) error {
 	if err != nil {
 		return err
 	}
-	ok, err := deliver.SetAlias(ctx, st, fs.Arg(0), id)
+	ok, err := registry.SetAlias(ctx, st, fs.Arg(0), id)
 	if err != nil {
 		return err
 	}
@@ -223,7 +226,7 @@ func claim(args []string) error {
 	if err != nil {
 		return err
 	}
-	ok, err := deliver.ClaimAlias(ctx, st, fs.Arg(0), id, store.DefaultStale, deliver.ClaimOptions{AllowUnknown: *allowUnknown})
+	ok, err := registry.ClaimAlias(ctx, st, fs.Arg(0), id, store.DefaultStale, presence.NewProbe(), registry.ClaimOptions{AllowUnknown: *allowUnknown})
 	if err != nil {
 		return err
 	}
@@ -370,7 +373,7 @@ func inbox(args []string) error {
 	fmt.Fprintln(tw, "INBOX\tWAITING\tHOST")
 	for _, b := range boxes {
 		fmt.Fprintf(tw, "%s\t%d\t%s\n", display.Line(b.Alias), b.Waiting,
-			deliver.HostState(sessionref.Alive(sessionref.Instance{Pid: b.HostPid, Start: b.HostStart})))
+			presence.ObserveHost(ctx, presence.Session{HostPID: b.HostPid, HostStart: b.HostStart}).Host)
 	}
 	return tw.Flush()
 }
@@ -545,7 +548,7 @@ func attach(args []string) error {
 	// so returning here would report a completed attach as a failure — and it
 	// would swallow the host warning below, which is the more actionable of the
 	// two things that can be wrong.
-	name, _, err := deliver.EnsureAutoAlias(ctx, st, rec.ID)
+	name, _, err := registry.EnsureAutoAlias(ctx, st, rec.ID)
 	switch {
 	case err != nil:
 		fmt.Printf("warning: this session has no name yet: %v\n", err)
@@ -583,16 +586,16 @@ func who(args []string) error {
 	}
 	defer st.Close()
 
-	entries, err := deliver.Roster(ctx, st, store.DefaultStale, deliver.RosterOptions{All: *all})
+	entries, err := registry.Roster(ctx, st, store.DefaultStale, presence.NewProbe(), registry.RosterOptions{All: *all})
 	if err != nil {
 		return err
 	}
-	peers, err := deliver.PeersSeen(ctx, st)
+	seen, err := peers.Observed(ctx, st)
 	if err != nil {
 		return err
 	}
-	fmt.Print(deliver.FormatRoster(entries, st.Now(), false))
-	fmt.Print(deliver.FormatPeerFooter(peers, st.Now()))
+	fmt.Print(registry.FormatRoster(entries, st.Now(), false))
+	fmt.Print(peers.FormatFooter(seen, st.Now()))
 	return nil
 }
 
@@ -634,7 +637,7 @@ func whoami(args []string) error {
 	// part a person uses, and because its absence is the symptom worth seeing:
 	// a session with no name is one whose hooks have not run, or whose host
 	// was never detected.
-	name, err := deliver.PrimaryAlias(ctx, st, ref.SessionID)
+	name, err := registry.PrimaryAlias(ctx, st, ref.SessionID)
 	if err != nil {
 		return err
 	}

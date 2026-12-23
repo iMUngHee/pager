@@ -14,6 +14,8 @@ import (
 
 	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/peers"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/store"
 )
 
@@ -97,7 +99,7 @@ func newNode(t *testing.T) node {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	id, err := st.ID(t.Context())
+	id, err := store.ID(t.Context(), st)
 	if err != nil {
 		t.Fatalf("store id: %v", err)
 	}
@@ -108,10 +110,10 @@ func newNode(t *testing.T) node {
 func pair(t *testing.T) (a, b node) {
 	t.Helper()
 	a, b = newNode(t), newNode(t)
-	if _, err := deliver.AddPeer(t.Context(), a.st, "vm", b.id); err != nil {
+	if _, err := peers.Add(t.Context(), a.st, "vm", b.id); err != nil {
 		t.Fatalf("a adds vm: %v", err)
 	}
-	if _, err := deliver.AddPeer(t.Context(), b.st, "mac", a.id); err != nil {
+	if _, err := peers.Add(t.Context(), b.st, "mac", a.id); err != nil {
 		t.Fatalf("b adds mac: %v", err)
 	}
 	return a, b
@@ -123,7 +125,7 @@ func session(t *testing.T, n node, id, alias string) {
 		t.Fatalf("record %s: %v", id, err)
 	}
 	if alias != "" {
-		if ok, err := deliver.SetAlias(t.Context(), n.st, alias, id); err != nil || !ok {
+		if ok, err := registry.SetAlias(t.Context(), n.st, alias, id); err != nil || !ok {
 			t.Fatalf("alias %s: %v %v", alias, ok, err)
 		}
 	}
@@ -131,7 +133,7 @@ func session(t *testing.T, n node, id, alias string) {
 
 func sendRemote(t *testing.T, n node, sender, to, body string) deliver.Sent {
 	t.Helper()
-	label, err := deliver.SenderLabel(t.Context(), n.st, sender)
+	label, err := registry.SenderLabel(t.Context(), n.st, sender)
 	if err != nil {
 		t.Fatalf("label: %v", err)
 	}
@@ -296,7 +298,7 @@ func TestRelayInDecisionTable(t *testing.T) {
 		{
 			name: "known link under another peer name",
 			prep: func(t *testing.T, a, b node) {
-				if _, err := deliver.AddPeer(t.Context(), b.st, "mac2", a.id); err != nil {
+				if _, err := peers.Add(t.Context(), b.st, "mac2", a.id); err != nil {
 					t.Fatalf("add mac2: %v", err)
 				}
 			},
@@ -320,7 +322,7 @@ func TestRelayInDecisionTable(t *testing.T) {
 			name: "known link from a store mac was rebound away from",
 			prep: func(t *testing.T, a, b node) {
 				other := newNode(t)
-				if _, err := deliver.RebindPeer(t.Context(), b.st, "mac", other.id); err != nil {
+				if _, err := peers.Rebind(t.Context(), b.st, "mac", other.id); err != nil {
 					t.Fatalf("rebind: %v", err)
 				}
 				reboundTo = other.id
@@ -606,7 +608,7 @@ func TestRelayInRefusesForeignDstStore(t *testing.T) {
 	stream := out(t, a)
 
 	other := newNode(t)
-	if _, err := deliver.AddPeer(t.Context(), other.st, "mac", a.id); err != nil {
+	if _, err := peers.Add(t.Context(), other.st, "mac", a.id); err != nil {
 		t.Fatalf("add peer: %v", err)
 	}
 	session(t, other, "s-kipa", "kipa")
@@ -673,7 +675,7 @@ func TestRejectionNamesEachLiveSessionOnce(t *testing.T) {
 	// s-1 was recorded first and sorts first, but its name sorts last.
 	session(t, b, "s-1", "zulu")
 	session(t, b, "s-2", "kipa")
-	if ok, err := deliver.SetAlias(t.Context(), b.st, "maba", "s-2"); err != nil || !ok {
+	if ok, err := registry.SetAlias(t.Context(), b.st, "maba", "s-2"); err != nil || !ok {
 		t.Fatalf("second name: %v %v", ok, err)
 	}
 	// Names from before '@' was refused: s-2's newest, and the only one s-3
@@ -778,7 +780,7 @@ func TestPeerRemoveForceCancelsAndBounces(t *testing.T) {
 	sendRemote(t, a, "s-sape", "kipa", "one")
 	sendRemote(t, a, "s-sape", "kipa", "two")
 
-	if err := deliver.RemovePeer(t.Context(), a.st, "vm"); !errors.Is(err, deliver.ErrPeerHasPendingMail) {
+	if err := peers.Remove(t.Context(), a.st, "vm"); !errors.Is(err, peers.ErrPendingMail) {
 		t.Fatalf("plain remove: err = %v, want ErrPeerHasPendingMail", err)
 	}
 	if err := ForceRemovePeer(t.Context(), a.st, "vm", io.Discard); err != nil {
@@ -794,7 +796,7 @@ func TestPeerRemoveForceCancelsAndBounces(t *testing.T) {
 		t.Errorf("peer still registered after force remove")
 	}
 
-	if _, err := deliver.AddPeer(t.Context(), a.st, "vm", b.id); err != nil {
+	if _, err := peers.Add(t.Context(), a.st, "vm", b.id); err != nil {
 		t.Fatalf("re-add: %v", err)
 	}
 	if got := out(t, a); len(got) != 0 {
@@ -817,10 +819,10 @@ func TestPeerReAddKeepsInboundLinks(t *testing.T) {
 		t.Fatalf("first import: %+v", rs)
 	}
 
-	if err := deliver.RemovePeer(t.Context(), b.st, "mac"); err != nil {
+	if err := peers.Remove(t.Context(), b.st, "mac"); err != nil {
 		t.Fatalf("remove on b: %v", err)
 	}
-	if _, err := deliver.AddPeer(t.Context(), b.st, "mac", a.id); err != nil {
+	if _, err := peers.Add(t.Context(), b.st, "mac", a.id); err != nil {
 		t.Fatalf("re-add on b: %v", err)
 	}
 
@@ -943,7 +945,7 @@ func TestRebindRenumbersAndIgnoresStaleResults(t *testing.T) {
 	oldLinks := pendingLinks(t, a)
 	stale, _ := in(t, b, "mac", out(t, a))
 
-	p, err := deliver.RebindPeer(t.Context(), a.st, "vm", b.id)
+	p, err := peers.Rebind(t.Context(), a.st, "vm", b.id)
 	if err != nil {
 		t.Fatalf("rebind: %v", err)
 	}
@@ -972,7 +974,7 @@ func TestRebindRenumbersAndIgnoresStaleResults(t *testing.T) {
 	}
 
 	c := newNode(t)
-	if _, err := deliver.RebindPeer(t.Context(), a.st, "vm", c.id); err != nil {
+	if _, err := peers.Rebind(t.Context(), a.st, "vm", c.id); err != nil {
 		t.Fatalf("rebind to another store: %v", err)
 	}
 	if code := ack(t, a, batch); code != 2 {
@@ -995,7 +997,7 @@ func TestRebindReplayAdvancesLink(t *testing.T) {
 		t.Fatalf("first import: %+v", rs)
 	} // results lost: both stay pending on a
 
-	p, err := deliver.RebindPeer(t.Context(), a.st, "vm", b.id)
+	p, err := peers.Rebind(t.Context(), a.st, "vm", b.id)
 	if err != nil {
 		t.Fatalf("rebind: %v", err)
 	}
@@ -1035,10 +1037,10 @@ func TestNewIDStartsFreshLinks(t *testing.T) {
 		t.Fatalf("first import: %+v", rs)
 	} // its result is lost: "one" stays pending on a, though b has it
 
-	if _, err := deliver.RotateStoreID(t.Context(), a.st); !errors.Is(err, deliver.ErrPeerHasPendingMail) {
+	if _, err := peers.RotateStoreID(t.Context(), a.st); !errors.Is(err, peers.ErrPendingMail) {
 		t.Fatalf("new-id with pending mail: err = %v, want ErrPeerHasPendingMail", err)
 	}
-	if got, _ := a.st.ID(t.Context()); got != a.id {
+	if got, _ := store.ID(t.Context(), a.st); got != a.id {
 		t.Fatalf("a refused new-id changed the store id")
 	}
 
@@ -1046,7 +1048,7 @@ func TestNewIDStartsFreshLinks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new-id --force: %v", err)
 	}
-	if got, _ := a.st.ID(t.Context()); got != id || id == a.id {
+	if got, _ := store.ID(t.Context(), a.st); got != id || id == a.id {
 		t.Fatalf("store id after rotate = %s (returned %s, was %s)", got, id, a.id)
 	}
 	if n := count(t, a, "SELECT count(*) FROM messages WHERE origin = 'caused' AND alias = 'sape' AND body LIKE '%may still arrive%'"); n != 1 {
@@ -1066,7 +1068,7 @@ func TestNewIDStartsFreshLinks(t *testing.T) {
 		t.Errorf("reason %q does not name the new id %s to rebind to", rs[0].Reason, id)
 	}
 
-	if _, err := deliver.RebindPeer(t.Context(), b.st, "mac", id); err != nil {
+	if _, err := peers.Rebind(t.Context(), b.st, "mac", id); err != nil {
 		t.Fatalf("b enrols the new id: %v", err)
 	}
 	rs, code = in(t, b, "mac", stream)
@@ -1113,10 +1115,10 @@ func TestRelayInSkipsBlankLines(t *testing.T) {
 func TestDedupeKeysOnOriginStore(t *testing.T) {
 	a, b := pair(t)
 	c := newNode(t)
-	if _, err := deliver.AddPeer(t.Context(), c.st, "vm", b.id); err != nil {
+	if _, err := peers.Add(t.Context(), c.st, "vm", b.id); err != nil {
 		t.Fatalf("c adds vm: %v", err)
 	}
-	if _, err := deliver.AddPeer(t.Context(), b.st, "lab", c.id); err != nil {
+	if _, err := peers.Add(t.Context(), b.st, "lab", c.id); err != nil {
 		t.Fatalf("b adds lab: %v", err)
 	}
 	session(t, a, "s-sape", "sape")
@@ -1239,7 +1241,7 @@ func TestRebindRenumbersFromOneAfterPartialAck(t *testing.T) {
 	if code := ack(t, a, encode(t, rs[0])); code != 0 {
 		t.Fatalf("ack: exit %d", code)
 	}
-	p, err := deliver.RebindPeer(t.Context(), a.st, "vm", b.id)
+	p, err := peers.Rebind(t.Context(), a.st, "vm", b.id)
 	if err != nil {
 		t.Fatalf("rebind: %v", err)
 	}
@@ -1267,11 +1269,11 @@ func TestNewIDSucceedsWithoutPendingMail(t *testing.T) {
 	if code := ack(t, a, encode(t, rs[0])); code != 0 {
 		t.Fatalf("ack: exit %d", code)
 	}
-	id, err := deliver.RotateStoreID(t.Context(), a.st)
+	id, err := peers.RotateStoreID(t.Context(), a.st)
 	if err != nil {
 		t.Fatalf("new-id with nothing pending: %v", err)
 	}
-	if got, _ := a.st.ID(t.Context()); got != id || id == a.id {
+	if got, _ := store.ID(t.Context(), a.st); got != id || id == a.id {
 		t.Errorf("store id = %s after rotate (returned %s, was %s)", got, id, a.id)
 	}
 }
@@ -1282,13 +1284,13 @@ func TestNewIDSucceedsWithoutPendingMail(t *testing.T) {
 func TestForceNewIDCancelsEveryPendingRowOnEveryPeer(t *testing.T) {
 	a, _ := pair(t)
 	c := newNode(t)
-	if _, err := deliver.AddPeer(t.Context(), a.st, "lab", c.id); err != nil {
+	if _, err := peers.Add(t.Context(), a.st, "lab", c.id); err != nil {
 		t.Fatalf("add lab: %v", err)
 	}
 	session(t, a, "s-sape", "sape")
 	for i := 0; i < 2; i++ {
 		sendRemote(t, a, "s-sape", "kipa", fmt.Sprintf("to vm %d", i))
-		label, _ := deliver.SenderLabel(t.Context(), a.st, "s-sape")
+		label, _ := registry.SenderLabel(t.Context(), a.st, "s-sape")
 		if _, err := deliver.Send(t.Context(), a.st, deliver.SendRequest{
 			Alias: "kipa@lab", Peer: "lab", Body: fmt.Sprintf("to lab %d", i), Sender: "s-sape", Label: label,
 		}); err != nil {
@@ -1338,7 +1340,7 @@ func TestRelayOutDropsAnOverlongTool(t *testing.T) {
 		if err := a.st.RecordSession(t.Context(), store.SessionRecord{ID: "s-" + tool, Tool: tool, Root: "/tmp/ws"}); err != nil {
 			t.Fatalf("record: %v", err)
 		}
-		if ok, err := deliver.SetAlias(t.Context(), a.st, "n"+fmt.Sprint(len(tool)), "s-"+tool); err != nil || !ok {
+		if ok, err := registry.SetAlias(t.Context(), a.st, "n"+fmt.Sprint(len(tool)), "s-"+tool); err != nil || !ok {
 			t.Fatalf("alias: %v %v", ok, err)
 		}
 		sendRemote(t, a, "s-"+tool, "kipa", "hi")
@@ -1356,7 +1358,7 @@ func TestRelayOutDropsAnOverlongTool(t *testing.T) {
 	if err := a.st.RecordSession(t.Context(), store.SessionRecord{ID: "s-odd", Tool: strings.Repeat("t", maxTool+1), Root: "/tmp/ws"}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
-	if ok, err := deliver.SetAlias(t.Context(), a.st, "odd", "s-odd"); err != nil || !ok {
+	if ok, err := registry.SetAlias(t.Context(), a.st, "odd", "s-odd"); err != nil || !ok {
 		t.Fatalf("alias: %v %v", ok, err)
 	}
 	sendRemote(t, a, "s-odd", "kipa", "hi")

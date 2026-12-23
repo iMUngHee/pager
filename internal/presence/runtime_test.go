@@ -8,7 +8,7 @@ import (
 
 func TestProbeKeepsPartialPositivesAndOneSnapshot(t *testing.T) {
 	calls := 0
-	probe := newProbe(func(int, int64) (bool, bool) { return false, false }, func(context.Context) (map[string]string, error) {
+	probe := newProbe(func(context.Context, Session) Evidence { return Evidence{Host: "unknown", Thread: "unknown"} }, func(context.Context) (map[string]string, error) {
 		calls++
 		return map[string]string{"loaded": "idle"}, errors.New("later page failed")
 	})
@@ -27,5 +27,26 @@ func TestProbeKeepsPartialPositivesAndOneSnapshot(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("snapshot calls=%d", calls)
+	}
+}
+
+// TestHostStateSeparatesGoneFromUnknown fixes the mapping the HOST column
+// publishes. The pair the probe cannot produce — not alive, not known — is here
+// too: a caller reading "gone" hides mail, and nothing unknowable may reach that
+// word by an accident of switch order.
+func TestHostStateSeparatesGoneFromUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		alive, known bool
+		want         string
+	}{
+		{true, true, "live"},
+		{false, true, "gone"},
+		{false, false, "unknown"},
+		{true, false, "unknown"},
+	} {
+		if got := hostState(tc.alive, tc.known); got != tc.want {
+			t.Errorf("hostState(alive=%t, known=%t) = %q, want %q",
+				tc.alive, tc.known, got, tc.want)
+		}
 	}
 }

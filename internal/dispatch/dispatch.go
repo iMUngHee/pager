@@ -14,6 +14,7 @@ import (
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/presence"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/sessionref"
 	"github.com/iMUngHee/pager/internal/store"
 	"github.com/iMUngHee/pager/internal/wake"
@@ -31,15 +32,6 @@ type Request struct {
 	// ExpectSession is deliver.SendRequest's: the session that must still hold
 	// the target, or "" when any holder will do.
 	ExpectSession string
-
-	// Probe answers whether a recorded host is still running. nil means
-	// sessionref.AliveAt; tests hand in one that answers without a process.
-	Probe   deliver.HostProbe
-	Observe presence.Probe
-
-	// Wake pokes the recipient. nil means wake.Wake; tests hand in one that
-	// answers without a host surface.
-	Wake func(ctx context.Context, sessionID, body string) wake.Result
 }
 
 // Result is what was written and what the sender should be told about it.
@@ -70,6 +62,21 @@ func (r Result) Head() string {
 // store, and nothing here can reach it — the relay carries the message, and
 // the receiving store wakes its own session when it imports it.
 func Send(ctx context.Context, st *store.Store, req Request) (Result, error) {
+	return send(ctx, st, req, hosts{observe: presence.NewProbe(), observeProcess: presence.ObserveHost, wake: wake.Wake})
+}
+
+// hosts is what a send asks of the machine rather than of the store.
+type hosts struct {
+	// observe may wait on the Codex daemon, so only a fragment that matches a
+	// session gone quiet spends it.
+	observe presence.Probe
+	// observeProcess looks at the recorded process alone, which is all that
+	// can show a holder is gone.
+	observeProcess presence.Probe
+	wake           func(ctx context.Context, session, body string) wake.Result
+}
+
+func send(ctx context.Context, st *store.Store, req Request, on hosts) (Result, error) {
 	addr, err := deliver.ParseAddress(ctx, st, req.Target)
 	if err != nil {
 		return Result{}, err
@@ -97,15 +104,11 @@ func Send(ctx context.Context, st *store.Store, req Request) (Result, error) {
 		}}, nil
 	}
 
-	observe := req.Observe
-	if observe == nil {
-		observe = presence.NewProbe()
-	}
-	var found deliver.Target
+	var found registry.Target
 	if addr.Exact {
-		found, err = deliver.ResolveExact(ctx, st, addr.Ref)
+		found, err = registry.ResolveExact(ctx, st, addr.Ref)
 	} else {
-		found, err = deliver.ResolveTarget(ctx, st, addr.Ref, store.DefaultStale, observe)
+		found, err = registry.ResolveTarget(ctx, st, addr.Ref, store.DefaultStale, on.observe)
 	}
 	if err != nil {
 		return Result{}, err
@@ -136,7 +139,7 @@ func Send(ctx context.Context, st *store.Store, req Request) (Result, error) {
 		return res, nil
 	}
 
-	holderTool, err := deliver.SenderTool(ctx, st, found.SessionID)
+	holderTool, err := registry.ToolOf(ctx, st, found.SessionID)
 	if err != nil {
 		return res, err
 	}
@@ -148,16 +151,12 @@ func Send(ctx context.Context, st *store.Store, req Request) (Result, error) {
 	// Who is behind the name decides what the sender is told. With nobody
 	// holding it there is nothing to poke; a stranded holder is still tried,
 	// for the reason given where the poke's outcome is read.
-	probe := req.Probe
-	if probe == nil {
-		probe = sessionref.AliveAt
-	}
-	presence, err := deliver.PresenceOf(ctx, st, found, probe, observe)
+	behind, err := registry.PresenceOf(ctx, st, found, on.observeProcess)
 	if err != nil {
 		return res, err
 	}
-	note := presence.Note(found.Alias)
-	if presence == deliver.PresenceUnheld {
+	note := behind.Note(found.Alias)
+	if behind == registry.PresenceUnheld {
 		res.Lines = append(res.Lines, note)
 		return res, nil
 	}
@@ -165,20 +164,16 @@ func Send(ctx context.Context, st *store.Store, req Request) (Result, error) {
 	// The message is already stored, so nothing below can cost a delivery. A
 	// poke only decides whether the recipient reads it now or the next time it
 	// runs, which is why wake reports an outcome instead of returning an error.
-	tool, err := deliver.SenderTool(ctx, st, req.Sender)
+	tool, err := registry.ToolOf(ctx, st, req.Sender)
 	if err != nil {
 		return res, err
 	}
-	poke := req.Wake
-	if poke == nil {
-		poke = wake.Wake
-	}
-	woke := poke(ctx, found.SessionID, wake.PokeBody(found.Alias, label, tool))
+	woke := on.wake(ctx, found.SessionID, wake.PokeBody(found.Alias, label, tool))
 
 	// A delivered poke or a live endpoint's refusal is stronger evidence than
 	// the recorded host observation. Keep that diagnosis without promising a
 	// next activity; only an unresponsive endpoint retains the stranded note.
-	if presence == deliver.PresenceStranded {
+	if behind == registry.PresenceStranded {
 		switch woke.Outcome {
 		case wake.Woken, wake.Coalesced:
 		case wake.Refused:
@@ -203,7 +198,7 @@ func ClearWakes(ctx context.Context, st *store.Store, session string) error {
 	if !wake.Enabled() {
 		return nil
 	}
-	tool, err := deliver.SenderTool(ctx, st, session)
+	tool, err := registry.ToolOf(ctx, st, session)
 	if err != nil || tool != sessionref.Codex {
 		return err
 	}
@@ -222,5 +217,5 @@ func senderLabel(ctx context.Context, st *store.Store, req Request) (string, err
 	if req.Label != "" {
 		return req.Label, nil
 	}
-	return deliver.SenderLabel(ctx, st, req.Sender)
+	return registry.SenderLabel(ctx, st, req.Sender)
 }

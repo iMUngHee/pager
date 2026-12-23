@@ -1,10 +1,7 @@
-package deliver
+package registry
 
 import (
 	"context"
-	"database/sql"
-	"errors"
-	"fmt"
 
 	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/presence"
@@ -14,8 +11,8 @@ import (
 // Presence is what a sender is told about whoever is behind the name it just
 // addressed.
 //
-// The vocabulary lives here rather than at each send path for the reason
-// Listed.State's comment gives, with the drift already on the record: the CLI
+// The vocabulary lives here rather than at each send path because it has
+// already drifted once: the CLI
 // and the MCP server each carried their own sentence for the no-holder case
 // ("has no live session — it will be delivered when one claims the alias"
 // against "no live session holds that alias yet; it will be delivered when one
@@ -55,52 +52,20 @@ const (
 	PresenceHeld
 )
 
-// HostProbe answers whether a recorded host process is still the one running.
-//
-// It is injected rather than called inside this package for two reasons that
-// point the same way. A function that probes the environment itself has a
-// branch no test can reach — proving PresenceHeld needs a process genuinely
-// running under an exact recorded start token, which a caller can hand over and
-// a unit test cannot conjure. And deliver reads the database, never process
-// state; host_pid and host_start are opaque integers here.
-//
-// sessionref.AliveAt has this shape.
-type HostProbe func(pid int, start int64) (alive, known bool)
-
 // PresenceOf reports what is behind a resolved target.
 //
 // A missing sessions row is treated as Unheld rather than as an error: the
 // column is a nullable reference, so a target naming a session that is not
 // there is the same absence as a target naming none.
-func PresenceOf(ctx context.Context, st *store.Store, t Target, probe HostProbe, observations ...presence.Probe) (Presence, error) {
-	if t.SessionID == "" {
-		return PresenceUnheld, nil
-	}
-
-	var session presence.Session
-	session.ID = t.SessionID
-	var pid, start sql.NullInt64
-	err := st.DB().QueryRowContext(ctx,
-		"SELECT tool,heartbeat_at,host_pid,host_start FROM sessions WHERE session_id = ?", t.SessionID).Scan(&session.Tool, &session.Heartbeat, &pid, &start)
-	if errors.Is(err, sql.ErrNoRows) {
-		return PresenceUnheld, nil
-	}
+func PresenceOf(ctx context.Context, st *store.Store, t Target, probe presence.Probe) (Presence, error) {
+	s, ok, err := readSession(ctx, st, t.SessionID)
 	if err != nil {
-		return PresenceHeld, fmt.Errorf("read host of %s: %w", t.SessionID, err)
+		return PresenceHeld, err
 	}
-
-	session.HostPID = int(pid.Int64)
-	session.HostStart = start.Int64
-	observe := presence.NewProbe()
-	if len(observations) > 0 && observations[0] != nil {
-		observe = observations[0]
+	if !ok {
+		return PresenceUnheld, nil
 	}
-	evidence := observe(ctx, session)
-	if probe != nil {
-		alive, known := probe(session.HostPID, session.HostStart)
-		evidence.Host = HostState(alive, known)
-	}
-	if presence.Classify(session, evidence, st.Now(), store.DefaultStale).Gone {
+	if presence.Classify(s, probe(ctx, s), st.Now(), store.DefaultStale).Gone {
 		return PresenceStranded, nil
 	}
 	return PresenceHeld, nil

@@ -13,8 +13,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/peers"
 	"github.com/iMUngHee/pager/internal/relay"
+	"github.com/iMUngHee/pager/internal/store"
 )
 
 // peerCmd manages the stores this one relays with.
@@ -38,7 +39,7 @@ func peerCmd(args []string) error {
 			return err
 		}
 		defer st.Close()
-		p, err := deliver.AddPeer(ctx, st, fs.Arg(0), *storeID)
+		p, err := peers.Add(ctx, st, fs.Arg(0), *storeID)
 		if err != nil {
 			return err
 		}
@@ -54,11 +55,11 @@ func peerCmd(args []string) error {
 			return err
 		}
 		defer st.Close()
-		peers, err := deliver.ListPeers(ctx, st)
+		registered, err := peers.List(ctx, st)
 		if err != nil {
 			return err
 		}
-		if len(peers) == 0 {
+		if len(registered) == 0 {
 			fmt.Println("no peers — register one with: pager peer add <name> --store <id>")
 			return nil
 		}
@@ -67,7 +68,7 @@ func peerCmd(args []string) error {
 		// be had anyway once prune has taken the rows that made it up.
 		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(tw, "NAME\tSTORE\tPENDING\tSEQ")
-		for _, p := range peers {
+		for _, p := range registered {
 			fmt.Fprintf(tw, "%s\t%s\t%d\t%d\n", p.Name, p.StoreID, p.Pending, p.OutSeq)
 		}
 		return tw.Flush()
@@ -86,7 +87,7 @@ func peerCmd(args []string) error {
 			return err
 		}
 		defer st.Close()
-		p, err := deliver.RebindPeer(ctx, st, fs.Arg(0), *storeID)
+		p, err := peers.Rebind(ctx, st, fs.Arg(0), *storeID)
 		if err != nil {
 			return err
 		}
@@ -110,7 +111,7 @@ func peerCmd(args []string) error {
 		if *force {
 			return relay.ForceRemovePeer(ctx, st, fs.Arg(0), os.Stderr)
 		}
-		if err := deliver.RemovePeer(ctx, st, fs.Arg(0)); err != nil {
+		if err := peers.Remove(ctx, st, fs.Arg(0)); err != nil {
 			return err
 		}
 		fmt.Printf("removed peer %s\n", fs.Arg(0))
@@ -182,7 +183,7 @@ func relayCmd(args []string) error {
 
 	switch sub {
 	case "id":
-		id, err := st.ID(ctx)
+		id, err := store.ID(ctx, st)
 		if err != nil {
 			return err
 		}
@@ -193,7 +194,7 @@ func relayCmd(args []string) error {
 		if *force {
 			id, err = relay.ForceRotateStoreID(ctx, st, os.Stderr)
 		} else {
-			id, err = deliver.RotateStoreID(ctx, st)
+			id, err = peers.RotateStoreID(ctx, st)
 		}
 		if err != nil {
 			return err

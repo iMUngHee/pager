@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"testing"
+
+	"github.com/iMUngHee/pager/internal/store/storetest"
 )
 
 // These tests use a barrier rather than hoping goroutines overlap. Without one
@@ -14,7 +16,7 @@ import (
 // disjoint sequence ranges. A collision would let one confirmation block
 // another arbitrarily, since the causal update only accepts an increase.
 func TestSeqAllocatorConcurrent(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
 
@@ -76,7 +78,7 @@ func TestSeqAllocatorConcurrent(t *testing.T) {
 // TestConcurrentClaim: one message, many simultaneous runs, exactly one winner.
 // Two winners would mean the same instruction delivered twice in one turn.
 func TestConcurrentClaim(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
 	id := queue(t, st, "inboxB", "@a", "only once")
@@ -112,7 +114,7 @@ func TestConcurrentClaim(t *testing.T) {
 // TestConcurrentCollectBatch drives the whole path — candidates, budget, claim
 // — from several runs at once, the way concurrent hooks in one session do.
 func TestConcurrentCollectBatch(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
 

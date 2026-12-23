@@ -28,6 +28,7 @@ import (
 
 	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/store"
 )
 
@@ -204,7 +205,7 @@ func TestLiveClaudeWake(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record session: %v", err)
 	}
-	if _, err := deliver.SetAlias(ctx, st, "livetarget", target); err != nil {
+	if _, err := registry.SetAlias(ctx, st, "livetarget", target); err != nil {
 		t.Fatalf("set alias: %v", err)
 	}
 	sent, err := deliver.Send(ctx, st, deliver.SendRequest{

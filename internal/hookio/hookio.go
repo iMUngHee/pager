@@ -29,6 +29,7 @@ import (
 	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/dispatch"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/sessionref"
 	"github.com/iMUngHee/pager/internal/store"
 	"github.com/iMUngHee/pager/internal/wake"
@@ -115,7 +116,7 @@ func Run(ctx context.Context, event string, stdin io.Reader, stdout io.Writer) {
 	// An empty purpose leaves the stored value alone, which is what carries it
 	// across the SessionStart and Stop events that have no prompt at all.
 	if startsNewTurn(event, in) {
-		rec.Purpose = deliver.Purpose(in.Prompt)
+		rec.Purpose = registry.Purpose(in.Prompt)
 	}
 	if err := st.RecordSession(ctx, rec); err != nil {
 		return
@@ -128,7 +129,7 @@ func Run(ctx context.Context, event string, stdin io.Reader, stdout io.Writer) {
 	// The error is dropped like every other one here. An unnamed session still
 	// works — it is only harder to talk about — and a hook that fails loudly
 	// costs the session it was meant to serve.
-	name, named, _ := deliver.EnsureAutoAlias(ctx, st, in.SessionID)
+	name, named, _ := registry.EnsureAutoAlias(ctx, st, in.SessionID)
 
 	// Codex runs SessionStart before UserPromptSubmit in the same turn. Mail
 	// delivered by startup has not reached the model yet. Permit the following
@@ -136,7 +137,7 @@ func Run(ctx context.Context, event string, stdin io.Reader, stdout io.Writer) {
 	var startupMail, codexStartup bool
 	var creditErr error
 	if event == EventSessionStart || event == EventUserPromptSubmit {
-		if _, tool, err := deliver.SessionWorkspace(ctx, st, in.SessionID); err == nil && tool == sessionref.Codex {
+		if tool, err := registry.ToolOf(ctx, st, in.SessionID); err == nil && tool == sessionref.Codex {
 			codexStartup = event == EventSessionStart
 			startupMail, creditErr = startupDeliveryCredit(path, in.SessionID, false)
 		}
@@ -170,7 +171,7 @@ func Run(ctx context.Context, event string, stdin io.Reader, stdout io.Writer) {
 	// The introduction goes first: it explains the name that the messages
 	// below it are addressed to.
 	if named {
-		text.body = deliver.RenderIntroduction(name) + text.body
+		text.body = registry.RenderIntroduction(name) + text.body
 	}
 	title := sessionTitleFor(ctx, st, event, in, name)
 	if text.body != "" || title != "" {
@@ -254,14 +255,14 @@ func collect(ctx context.Context, st *store.Store, session, event string) inject
 	if event != EventUserPromptSubmit && event != EventSessionStart {
 		return out
 	}
-	orphans, err := deliver.OrphanHint(ctx, st, session, store.DefaultStale)
+	orphans, err := registry.OrphanHint(ctx, st, session, store.DefaultStale)
 	if err != nil || len(orphans) == 0 {
 		return out
 	}
 	if out.body != "" {
 		out.body += "\n"
 	}
-	out.body += deliver.RenderOrphanHint(orphans)
+	out.body += registry.RenderOrphanHint(orphans)
 	return out
 }
 
@@ -372,7 +373,7 @@ func sessionTitleFor(ctx context.Context, st *store.Store, event string, in Inpu
 	if !strings.HasPrefix(os.Getenv("AI_AGENT"), "claude-code_") {
 		return ""
 	}
-	if _, tool, err := deliver.SessionWorkspace(ctx, st, in.SessionID); err != nil || tool != sessionref.Claude {
+	if tool, err := registry.ToolOf(ctx, st, in.SessionID); err != nil || tool != sessionref.Claude {
 		return ""
 	}
 	return name

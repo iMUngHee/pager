@@ -887,7 +887,7 @@ func TestOpeningACurrentDatabaseNeedsNoWriteLock(t *testing.T) {
 		t.Fatalf("Open while another connection writes: %v", err)
 	}
 	defer st.Close()
-	if _, err := st.ID(ctx); err != nil {
+	if _, err := ID(ctx, st); err != nil {
 		t.Fatalf("read while another connection writes: %v", err)
 	}
 }

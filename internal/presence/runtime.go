@@ -12,9 +12,18 @@ import (
 // question is whether a holder is gone, because Codex evidence never answers
 // that (see Classify), and it cannot wait on a daemon.
 func ObserveHost(_ context.Context, s Session) Evidence {
-	return Evidence{Host: hostState(sessionref.AliveAt(s.HostPID, s.HostStart)), Thread: "unknown"}
+	return Evidence{Host: hostState(sessionref.Alive(sessionref.Instance{Pid: s.HostPID, Start: s.HostStart})), Thread: "unknown"}
 }
 
+// hostState names what a liveness probe found, in the one word every HOST
+// column prints. It reports and does not filter: whether to hide an inbox
+// nobody is behind is up to whatever displays it.
+//
+// "unknown" is a third answer, not a soft "gone". It covers a session with no
+// recorded host process, which happens when detection failed at attach time or
+// when an alias has outlived its session. Nothing has been learned about that
+// mail, so calling it abandoned would tell a caller to hide a live
+// notification.
 func hostState(alive, known bool) string {
 	switch {
 	case !known:
@@ -30,14 +39,14 @@ func hostState(alive, known bool) string {
 // connection per historical session. Failure preserves positive observations
 // already returned; an absent thread remains unknown.
 func NewProbe() Probe {
-	return newProbe(sessionref.AliveAt, codex.ThreadStates)
+	return newProbe(ObserveHost, codex.ThreadStates)
 }
 
-func newProbe(host func(int, int64) (bool, bool), threads func(context.Context) (map[string]string, error)) Probe {
+func newProbe(host Probe, threads func(context.Context) (map[string]string, error)) Probe {
 	var once sync.Once
 	var states map[string]string
 	return func(ctx context.Context, s Session) Evidence {
-		e := Evidence{Host: hostState(host(s.HostPID, s.HostStart)), Thread: "unknown"}
+		e := host(ctx, s)
 		if s.Tool == "codex" {
 			// Partial observations remain useful; failure leaves every missing ID unknown.
 			once.Do(func() { states, _ = threads(ctx) })

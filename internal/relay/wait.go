@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/peers"
 	"github.com/iMUngHee/pager/internal/store"
 )
 
@@ -36,20 +36,20 @@ func Wait(ctx context.Context, st *store.Store, peer string, deadline time.Time,
 }
 
 func wait(ctx context.Context, st *store.Store, peer string, deadline time.Time, tick time.Duration, w io.Writer) error {
-	name, err := deliver.NormalizePeerName(peer)
+	name, err := peers.NormalizeName(peer)
 	if err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
 	for {
 		var known, waiting bool
-		if err := st.DB().QueryRowContext(ctx, waitQuery, name).Scan(&known, &waiting); err != nil {
+		if err := st.QueryRowContext(ctx, waitQuery, name).Scan(&known, &waiting); err != nil {
 			if ctx.Err() != nil {
 				return nil // a look cut short by the hang-up, or begun after it
 			}
 			return &ExitError{Code: 1, Err: fmt.Errorf("read outbound mail: %w", err)}
 		}
 		if !known {
-			return exitf(2, "%w %q (pager peer ls)", deliver.ErrUnknownPeer, name)
+			return exitf(2, "%w %q (pager peer ls)", peers.ErrUnknown, name)
 		}
 		answer := "ready"
 		if !waiting {

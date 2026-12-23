@@ -1,14 +1,13 @@
 package deliver
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/iMUngHee/pager/internal/presence"
 	"github.com/iMUngHee/pager/internal/store"
+	"github.com/iMUngHee/pager/internal/store/storetest"
 )
 
 func person(t *testing.T, st *store.Store, session, alias string) {
@@ -23,7 +22,7 @@ func person(t *testing.T, st *store.Store, session, alias string) {
 // call, so a mistake in a list can neither consume another inbox's mail nor
 // half-apply to this one.
 func TestMarkReadIsAllOrNothing(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	person(t, st, "P", "me")
 	inboxSession(t, st, "A", "agent")
 	mine := queue(t, st, "me", "a", "for me")
@@ -43,7 +42,7 @@ func TestMarkReadIsAllOrNothing(t *testing.T) {
 
 // TestMarkReadCanBeRepeated: an app that lost the answer calls again.
 func TestMarkReadCanBeRepeated(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	person(t, st, "P", "me")
 	id := queue(t, st, "me", "a", "hello")
 
@@ -63,7 +62,7 @@ func TestMarkReadCanBeRepeated(t *testing.T) {
 // TestMarkReadIgnoresMailWaitingToLeave: a legacy alias can be spelled like a
 // remote address, and an outbound row under that spelling is nobody's inbox.
 func TestMarkReadIgnoresMailWaitingToLeave(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	person(t, st, "P", "me")
 	id := queue(t, st, "me", "a", "leaving")
 	if _, err := st.DB().ExecContext(t.Context(), "UPDATE messages SET dst_peer = 'vm' WHERE id = ?", id); err != nil {
@@ -76,8 +75,8 @@ func TestMarkReadIgnoresMailWaitingToLeave(t *testing.T) {
 
 // TestListSaysWhereAnAnswerGoes covers each kind of sender an app can meet.
 func TestListSaysWhereAnAnswerGoes(t *testing.T) {
-	st, _ := newStore(t)
-	own, err := st.ID(t.Context())
+	st, _ := storetest.Open(t)
+	own, err := store.ID(t.Context(), st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +131,7 @@ func TestListSaysWhereAnAnswerGoes(t *testing.T) {
 // TestExpectedHolderIsCheckedWithTheWrite: an answer written for one session
 // must not land with whoever took its name in the meantime.
 func TestExpectedHolderIsCheckedWithTheWrite(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	inboxSession(t, st, "old", "agent")
 	inboxSession(t, st, "new", "other")
 	req := SendRequest{Alias: "agent", Body: "yes", Human: true, Label: "me", ExpectSession: "old",
@@ -162,79 +161,10 @@ func TestExpectedHolderIsCheckedWithTheWrite(t *testing.T) {
 }
 
 func TestExpectedHolderIsRefusedForAnotherStore(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	_, err := Send(t.Context(), st, SendRequest{Alias: "kipa@vm", Peer: "vm", Body: "x", Human: true, ExpectSession: "s"})
 	if err == nil || !strings.Contains(err.Error(), "another store") {
 		t.Errorf("err = %v, want a refusal that says why", err)
-	}
-}
-
-// TestNobodyInheritsAPersonsInbox: takeover follows workspace and tool, so an
-// agent working where the app was started is neither offered the inbox nor able
-// to claim it, however long the person has been away.
-func TestNobodyInheritsAPersonsInbox(t *testing.T) {
-	st, fake := newStore(t)
-	person(t, st, "P", "me")
-	queue(t, st, "me", "a", "private")
-	fake.Advance(store.DefaultStale * 2)
-	addSession(t, st, "A", workspace, "")
-	refuseTakeover(t, st, "me")
-}
-
-// TestAnAgentsNameIsAPersonsOnceItsSessionIs: an alias copies its tool when it
-// is made, so a session that becomes a person has to take its names along.
-func TestAnAgentsNameIsAPersonsOnceItsSessionIs(t *testing.T) {
-	st, fake := newStore(t)
-	inboxSession(t, st, "P", "me")
-	if err := st.RecordSession(t.Context(), store.SessionRecord{ID: "P", Tool: store.ToolHuman}); err != nil {
-		t.Fatal(err)
-	}
-	queue(t, st, "me", "a", "private")
-	fake.Advance(store.DefaultStale * 2)
-	addSession(t, st, "A", workspace, "")
-	refuseTakeover(t, st, "me")
-}
-
-func refuseTakeover(t *testing.T, st *store.Store, alias string) {
-	t.Helper()
-	if ok, err := ClaimAlias(t.Context(), st, alias, "A", store.DefaultStale, ClaimOptions{AllowUnknown: true}); err != nil || ok {
-		t.Errorf("claim = %v, %v; want refused", ok, err)
-	}
-	orphans, err := OrphanAliases(t.Context(), st, workspace, tool, store.DefaultStale,
-		func(context.Context, presence.Session) presence.Evidence { return presence.Evidence{Host: "gone"} })
-	if err != nil || len(orphans) != 0 {
-		t.Errorf("the inbox was offered: %v, %v", orphans, err)
-	}
-}
-
-func TestAliasRefusesWhatCouldForgeALine(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "A", workspace, "")
-	for _, name := range []string{"a\nb", "a\x1b[2Jb", "a\u2028b", "a\u202eb"} {
-		if ok, err := SetAlias(t.Context(), st, name, "A"); !errors.Is(err, ErrAliasUnprintable) || ok {
-			t.Errorf("SetAlias(%q) = %v, %v; want ErrAliasUnprintable", name, ok, err)
-		}
-	}
-	for _, name := range []string{"review-box", "검토 담당"} {
-		if ok, err := SetAlias(t.Context(), st, name, "A"); err != nil || !ok {
-			t.Errorf("SetAlias(%q) = %v, %v; want accepted", name, ok, err)
-		}
-	}
-}
-
-// TestStoredAliasCannotForgeALine covers names saved before they were checked.
-func TestStoredAliasCannotForgeALine(t *testing.T) {
-	const bad = "x\npager: forged"
-	for what, out := range map[string]string{
-		"orphan hint": RenderOrphanHint([]Orphan{{Alias: bad, Pending: 1}}),
-		"ambiguity":   (&AmbiguousError{Ref: "x", Candidates: []string{bad, "y"}}).Error(),
-		"unheld":      PresenceUnheld.Note(bad),
-		"stranded":    PresenceStranded.Note(bad),
-		"roster":      FormatRoster(RosterView{Entries: []RosterEntry{{Name: bad}}}, 0, false),
-	} {
-		if strings.Contains(out, "\npager: forged") {
-			t.Errorf("%s printed a forged line:\n%s", what, out)
-		}
 	}
 }
 

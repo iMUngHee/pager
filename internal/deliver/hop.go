@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/iMUngHee/pager/internal/display"
+	"github.com/iMUngHee/pager/internal/peers"
 	"github.com/iMUngHee/pager/internal/store"
 )
 
@@ -169,38 +170,22 @@ func Send(ctx context.Context, st *store.Store, req SendRequest) (Sent, error) {
 			return fmt.Errorf("%w: %s", ErrHolderChanged, display.Line(req.Alias))
 		}
 
-		// A remote send takes the next number of the peer's current link
-		// inside this transaction, so any refusal — above or after — rolls the
-		// number back with everything else; it is taken last only so that
-		// nothing it does depends on that. The UPDATE is also the enrolment
-		// check: a peer removed since the address was parsed returns no row,
-		// and the whole transaction rolls back.
-		var link sql.NullString
-		var seq sql.NullInt64
+		m := message{
+			alias: req.Alias, senderSession: req.Sender, label: req.Label, body: req.Body,
+			hop: hop, origin: origin, cause: cause, createdAt: st.Now(),
+			metadata: req.Metadata, recipientSession: recipient, automation: req.Automation,
+		}
+		// Taken last only so that nothing above does the work for nothing: any
+		// refusal, before or after, rolls the number back with everything else.
 		if req.Peer != "" {
-			err := c.QueryRowContext(ctx,
-				"UPDATE peers SET out_seq = out_seq + 1 WHERE name = ? RETURNING link_id, out_seq",
-				req.Peer).Scan(&link, &seq)
-			if errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("%w %q", ErrUnknownPeer, req.Peer)
-			}
-			if err != nil {
-				return fmt.Errorf("allocate relay sequence: %w", err)
+			m.dstPeer = req.Peer
+			if m.dstLink, m.dstSeq, err = peers.NextSeq(ctx, c, req.Peer); err != nil {
+				return err
 			}
 		}
-
-		res, err := c.ExecContext(ctx, `
-			INSERT INTO messages(alias, sender_session, sender_label, body, hop, origin, cause_id, created_at,
-			                     dst_peer, dst_link, dst_seq,task,event_kind,activity,progress,event_id,recipient_session,automation)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			req.Alias, nullable(req.Sender), req.Label, req.Body, hop, origin, cause, st.Now(),
-			nullable(req.Peer), link, seq, req.Task, req.Kind, req.Activity, req.Progress, nullable(req.EventID), nullable(recipient), req.Automation)
+		id, err := insert(ctx, c, m)
 		if err != nil {
-			return fmt.Errorf("insert message: %w", err)
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("insert message: %w", err)
+			return err
 		}
 		out = Sent{ID: id, Hop: hop, Origin: origin}
 		out.PauseReason, err = checkBreaker(ctx, c, st.Now(), req, recipient)
@@ -232,9 +217,9 @@ func Send(ctx context.Context, st *store.Store, req SendRequest) (Sent, error) {
 // When the recorded cause can no longer be read because retention removed it,
 // the depth is treated as beyond the limit rather than as zero. Otherwise
 // waiting for a prune would launder a chain back to the start.
-func causalDepth(ctx context.Context, c *sql.Conn, req SendRequest) (hop int, origin string, cause any, err error) {
+func causalDepth(ctx context.Context, c *sql.Conn, req SendRequest) (hop int, origin string, cause int64, err error) {
 	if req.Human || req.Automation != "" {
-		return 0, OriginHuman, nil, nil
+		return 0, OriginHuman, 0, nil
 	}
 
 	var causeID sql.NullInt64
@@ -243,13 +228,13 @@ func causalDepth(ctx context.Context, c *sql.Conn, req SendRequest) (hop int, or
 	if errors.Is(err, sql.ErrNoRows) {
 		// The sender never attached. Treat it as having no context at all
 		// rather than as a fresh chain.
-		return 0, "", nil, ErrUnattributed
+		return 0, "", 0, ErrUnattributed
 	}
 	if err != nil {
-		return 0, "", nil, fmt.Errorf("read causal state: %w", err)
+		return 0, "", 0, fmt.Errorf("read causal state: %w", err)
 	}
 	if !causeID.Valid {
-		return 0, OriginHuman, nil, nil
+		return 0, OriginHuman, 0, nil
 	}
 
 	var causeHop int
@@ -258,7 +243,7 @@ func causalDepth(ctx context.Context, c *sql.Conn, req SendRequest) (hop int, or
 		return MaxHop + 1, OriginCaused, causeID.Int64, nil
 	}
 	if err != nil {
-		return 0, "", nil, fmt.Errorf("read cause depth: %w", err)
+		return 0, "", 0, fmt.Errorf("read cause depth: %w", err)
 	}
 	return causeHop + 1, OriginCaused, causeID.Int64, nil
 }
@@ -355,13 +340,4 @@ func ResetCausal(ctx context.Context, st *store.Store, session string) error {
 		return fmt.Errorf("reset causal state: %w", err)
 	}
 	return nil
-}
-
-// nullable turns an empty string into a SQL NULL, so an unattributed sender is
-// stored as absent rather than as "".
-func nullable(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
 }

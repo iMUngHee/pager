@@ -1,4 +1,4 @@
-package deliver
+package registry
 
 import (
 	"context"
@@ -108,7 +108,7 @@ func ensureAutoAlias(ctx context.Context, st *store.Store, session string, gen f
 // caller's own record instead would skip it forever.
 func workspaceKnown(ctx context.Context, st *store.Store, session string) (bool, error) {
 	var known bool
-	err := st.DB().QueryRowContext(ctx,
+	err := st.QueryRowContext(ctx,
 		"SELECT root <> '' AND tool <> '' FROM sessions WHERE session_id = ?", session).Scan(&known)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -181,4 +181,16 @@ func pickByte(set string) (byte, error) {
 		return 0, fmt.Errorf("generate name: %w", err)
 	}
 	return set[n.Int64()], nil
+}
+
+// RenderIntroduction tells a session the name it was just given.
+//
+// It is shown on the event that assigned the name and never again, because
+// that is the only moment the session cannot already have seen it. If that one
+// event fails after the name was stored, the introduction is simply lost —
+// nothing is broken by the loss, the session is addressable either way, and
+// keeping state to retry it would cost more than it is worth.
+func RenderIntroduction(name string) string {
+	return fmt.Sprintf("pager: this session is addressable as %q. "+
+		"Another session reaches it with: pager send %s \"...\"\n", name, name)
 }

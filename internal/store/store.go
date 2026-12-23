@@ -110,9 +110,26 @@ func (s *Store) Close() error { return s.db.Close() }
 // column in the schema. It comes from the injected clock, so a test can move it.
 func (s *Store) Now() int64 { return s.clock.Now().UnixMilli() }
 
-// DB exposes the database. The deliver package composes its own statements —
-// its correctness lives in exact SQL conditions rather than in Go control flow,
-// so those statements belong beside the rules they enforce.
+// Querier reads the database. A *Store reads what is committed; the connection
+// WriteTx hands out reads through that transaction. A lookup written against
+// Querier serves both, so a rule needs no second copy to run inside a
+// transaction.
+type Querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// QueryContext reads committed state. Writes go through Exec and WriteTx.
+func (s *Store) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return s.db.QueryContext(ctx, query, args...)
+}
+
+// QueryRowContext is QueryContext for a single row.
+func (s *Store) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return s.db.QueryRowContext(ctx, query, args...)
+}
+
+// DB is for tests, which stage rows no production path writes.
 func (s *Store) DB() *sql.DB { return s.db }
 
 // dsn builds the connection string.

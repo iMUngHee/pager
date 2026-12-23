@@ -99,3 +99,11 @@ func Ago(now, then int64) string {
 		return fmt.Sprintf("%dh ago", int(d.Hours()))
 	}
 }
+
+// Count is n with its noun, pluralised with an "s".
+func Count(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}

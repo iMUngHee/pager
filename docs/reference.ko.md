@@ -69,7 +69,7 @@ note: <이름>'s session is gone — the message waits, but nothing will read it
 남기되 다음 활동을 약속하지 않고, 다른 결과에는 위의 줄을 유지한다. Codex 호스트 종료만으로
 개별 thread 종료를 판정하지 않으므로 그 사실만으로 stranded 진단을 만들지 않는다.
 
-CLI 와 MCP `msg_send` 는 **같은 문장**을 낸다. 문장은 `deliver.Presence.Note` 한 곳에서 온다.
+CLI 와 MCP `msg_send` 는 **같은 문장**을 낸다. 문장은 `registry.Presence.Note` 한 곳에서 온다.
 
 ## 보장 — 조건부다
 

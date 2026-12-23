@@ -1,4 +1,4 @@
-package deliver
+package registry
 
 import (
 	"strings"

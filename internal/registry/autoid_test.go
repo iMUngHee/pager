@@ -1,4 +1,4 @@
-package deliver
+package registry
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/iMUngHee/pager/internal/store"
+	"github.com/iMUngHee/pager/internal/store/storetest"
 )
 
 var (
@@ -58,8 +59,8 @@ func TestAutoNameShape(t *testing.T) {
 // claiming to have assigned it. Getting this wrong would either repeat the
 // introduction on every event or never show it.
 func TestEnsureAutoAliasAssignsOnce(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "s1", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "s1", workspace, "")
 
 	name, assigned, err := EnsureAutoAlias(t.Context(), st, "s1")
 	if err != nil {
@@ -92,8 +93,8 @@ func TestEnsureAutoAliasAssignsOnce(t *testing.T) {
 // and UserPromptSubmit arrive together on a resume — and if both got past the
 // "does it have a name" check the session would end up wearing two.
 func TestEnsureAutoAliasConcurrent(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "s1", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "s1", workspace, "")
 
 	const runners = 4
 	start := make(chan struct{})
@@ -134,9 +135,9 @@ func TestEnsureAutoAliasConcurrent(t *testing.T) {
 // namespace makes assignment fail silently and sessions go back to showing
 // UUIDs — the original bug, returning years later.
 func TestAutoNameEscalatesAfterEight(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "s1", workspace, "")
-	addSession(t, st, "holder", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "s1", workspace, "")
+	storetest.AddSession(t, st, "holder", workspace, "")
 
 	occupied := []string{"bavu", "miro", "zoka", "peti", "luna", "dako", "vemi", "sopu"}
 	if len(occupied) != autoShortAttempts {
@@ -193,9 +194,9 @@ func TestAutoNameEscalatesAfterEight(t *testing.T) {
 // constraint, the re-read finds the session still unnamed, and the attempt is
 // spent.
 func TestAutoNameGivesUpAfterEveryAttempt(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "s1", workspace, "")
-	addSession(t, st, "holder", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "s1", workspace, "")
+	storetest.AddSession(t, st, "holder", workspace, "")
 	mustSetAlias(t, st, "bavu", "holder")
 
 	var asked []int
@@ -234,7 +235,7 @@ func TestAutoNameGivesUpAfterEveryAttempt(t *testing.T) {
 // wrong workspace into the row — and that alias would then be invisible to
 // orphan discovery and untransferable by claim.
 func TestNoNameWithoutTool(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	recordSession(t, st, "s1", workspace, "")
 
 	name, assigned, err := EnsureAutoAlias(t.Context(), st, "s1")
@@ -250,7 +251,7 @@ func TestNoNameWithoutTool(t *testing.T) {
 }
 
 func TestNoNameWithoutRoot(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	recordSession(t, st, "s1", "", tool)
 
 	name, assigned, err := EnsureAutoAlias(t.Context(), st, "s1")
@@ -267,7 +268,7 @@ func TestNoNameWithoutRoot(t *testing.T) {
 // pager attach stays eligible even when a later hook cannot detect its host,
 // because RecordSession keeps what it already knew.
 func TestNameAfterWorkspaceLearned(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	recordSession(t, st, "s1", workspace, "")
 	if _, assigned, err := EnsureAutoAlias(t.Context(), st, "s1"); err != nil || assigned {
 		t.Fatalf("EnsureAutoAlias before the tool is known: assigned %v, err %v", assigned, err)

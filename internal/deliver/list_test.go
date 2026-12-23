@@ -1,15 +1,13 @@
 package deliver
 
 import (
-	"context"
 	"database/sql"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/iMUngHee/pager/internal/presence"
 	"github.com/iMUngHee/pager/internal/store"
+	"github.com/iMUngHee/pager/internal/store/storetest"
 )
 
 // stampListed sets listed_at directly.
@@ -26,309 +24,8 @@ func stampListed(t *testing.T, st *store.Store, id int64) {
 	}
 }
 
-// TestSenderLabelNeverBorrowsHuman is a live-testing find. A session with no
-// alias used to be labelled "human", which is the one label an agent's message
-// must never wear: --human is a claim the recipient acts on differently.
-func TestSenderLabelNeverBorrowsHuman(t *testing.T) {
-	st, _ := newStore(t)
-	ctx := t.Context()
-	addSession(t, st, "no-alias-session", workspace, "")
-	addSession(t, st, "named-session", workspace, "")
-	mustSetAlias(t, st, "named-box", "named-session")
-
-	for _, tc := range []struct{ name, session, want string }{
-		{"an alias is preferred", "named-session", "named-box"},
-		{"without one, the session id", "no-alias-session", "no-alias-session"},
-		{"human only when there is no session", "", "human"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := SenderLabel(ctx, st, tc.session)
-			if err != nil {
-				t.Fatalf("SenderLabel: %v", err)
-			}
-			if got != tc.want {
-				t.Errorf("SenderLabel(%q) = %q, want %q", tc.session, got, tc.want)
-			}
-		})
-	}
-}
-
-// TestSenderToolReadsTheSessionRow pins what the poke names: the host the
-// sending session runs under, "" when nothing is known. A human sender has no
-// session and a session the store never saw has no row; neither is an error.
-func TestSenderToolReadsTheSessionRow(t *testing.T) {
-	st, _ := newStore(t)
-	ctx := t.Context()
-	addSession(t, st, "claude-session", workspace, "")
-	if err := st.RecordSession(ctx, store.SessionRecord{ID: "codex-session", Tool: "codex", Root: workspace}); err != nil {
-		t.Fatalf("record codex session: %v", err)
-	}
-
-	for _, tc := range []struct{ name, session, want string }{
-		{"a codex session names codex", "codex-session", "codex"},
-		{"a claude session names claude", "claude-session", tool},
-		{"an unknown session is blank", "never-seen", ""},
-		{"a human sender is blank", "", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := SenderTool(ctx, st, tc.session)
-			if err != nil {
-				t.Fatalf("SenderTool: %v", err)
-			}
-			if got != tc.want {
-				t.Errorf("SenderTool(%q) = %q, want %q", tc.session, got, tc.want)
-			}
-		})
-	}
-}
-
-// TestPrimaryAliasPrefersManual fixes the rule that lets an automatic name be
-// an ordinary alias row: a name a person sets is the one the session is known
-// by, however soon after the automatic one it was written.
-//
-// The clock is deliberately left where it starts. Both writes then carry the
-// same millisecond, which is exactly the case that used to fall through to
-// alphabetical order — and "bavu" sorts before "frontend", so the automatic
-// name would win. The generator is injected for the same reason: a random name
-// would pass this test roughly half the time by accident.
-func TestPrimaryAliasPrefersManual(t *testing.T) {
-	st, _ := newStore(t)
-	ctx := t.Context()
-	addSession(t, st, "s1", workspace, "")
-
-	auto, assigned, err := ensureAutoAlias(ctx, st, "s1", func(int) (string, error) { return "bavu", nil })
-	if err != nil || !assigned {
-		t.Fatalf("ensureAutoAlias: name %q, assigned %v, err %v", auto, assigned, err)
-	}
-	mustSetAlias(t, st, "frontend", "s1")
-
-	primary, err := PrimaryAlias(ctx, st, "s1")
-	if err != nil {
-		t.Fatalf("PrimaryAlias: %v", err)
-	}
-	if primary != "frontend" {
-		t.Errorf("PrimaryAlias = %q, want the manually set %q", primary, "frontend")
-	}
-	label, err := SenderLabel(ctx, st, "s1")
-	if err != nil {
-		t.Fatalf("SenderLabel: %v", err)
-	}
-	if label != "frontend" {
-		t.Errorf("SenderLabel = %q, want the manually set %q", label, "frontend")
-	}
-
-	// Re-running the same alias for its own session stays a successful no-op.
-	mustSetAlias(t, st, "frontend", "s1")
-	if primary, err = PrimaryAlias(ctx, st, "s1"); err != nil || primary != "frontend" {
-		t.Errorf("after a repeat SetAlias: primary = %q, err %v", primary, err)
-	}
-}
-
-// TestRosterNamesAndSkipsStale covers what the roster is for: it answers "who
-// can I page", so a session that stopped heartbeating is not in it, and one
-// that has no name yet is still shown by an address that works.
-func TestRosterNamesAndSkipsStale(t *testing.T) {
-	st, fake := newStore(t)
-	ctx := t.Context()
-	addSession(t, st, "named", workspace, "")
-	addSession(t, st, "nameless", workspace, "")
-	if _, _, err := ensureAutoAlias(ctx, st, "named", func(int) (string, error) { return "bavu", nil }); err != nil {
-		t.Fatalf("ensureAutoAlias: %v", err)
-	}
-
-	fake.Advance(stale + time.Hour)
-	addSession(t, st, "named", workspace, "")
-	addSession(t, st, "nameless", workspace, "")
-	// This one last heartbeat was a day ago and never came back.
-	addSession(t, st, "gone", workspace, "")
-	fake.Advance(stale + time.Hour)
-	addSession(t, st, "named", workspace, "")
-	addSession(t, st, "nameless", workspace, "")
-
-	entries, err := Roster(ctx, st, stale)
-	if err != nil {
-		t.Fatalf("Roster: %v", err)
-	}
-	got := map[string]string{}
-	for _, e := range entries.Entries {
-		got[e.SessionID] = e.Name
-	}
-	if _, listed := got["gone"]; listed {
-		t.Error("the roster lists a session that stopped heartbeating")
-	}
-	if got["named"] != "bavu" {
-		t.Errorf("named session shows as %q, want %q", got["named"], "bavu")
-	}
-	if got["nameless"] != "nameless" {
-		t.Errorf("a session with no name shows as %q, want its session id", got["nameless"])
-	}
-}
-
-// TestFormatRosterRendersEveryColumn covers the rendering both `pager who` and
-// msg_roster print, including all three HOST words.
-//
-// The probe is injected per entry rather than by pid, so "live" is reachable
-// without a process the test would have to conjure — the same reason PresenceOf
-// takes a HostProbe. The seeded ages sit well inside their buckets so the LAST
-// column cannot flake on a boundary.
-func TestFormatRosterRendersEveryColumn(t *testing.T) {
-	const now = int64(1_000_000_000_000)
-	entries := []RosterEntry{
-		{SessionID: "s-live", Name: "bavu", Tool: "claude", Root: "/tmp/one",
-			LastSeen: now - 30_000, HostPid: 101, HostStart: 11},
-		{SessionID: "s-gone", Name: "hica", Tool: "codex", Root: "/tmp/two",
-			LastSeen: now - 5*60_000, HostPid: 102, HostStart: 22},
-		{SessionID: "s-unknown", Name: "s-unknown", Tool: "claude", Root: "/tmp/three",
-			LastSeen: now - 3*3_600_000},
-	}
-	// Answers from the recorded pid: 101 is running, 102 is definitely not, and
-	// a session with no host recorded is unknowable.
-	probe := func(pid int, _ int64) (alive, known bool) {
-		switch pid {
-		case 101:
-			return true, true
-		case 102:
-			return false, true
-		default:
-			return false, false
-		}
-	}
-
-	for i := range entries {
-		entries[i].State = presence.State{Evidence: presence.Evidence{Host: HostState(probe(entries[i].HostPid, entries[i].HostStart)), Thread: "unknown"}}
-	}
-	got := FormatRoster(RosterView{Entries: entries}, now, false)
-	for _, want := range []string{
-		"NAME", "TOOL", "ROOT", "HOST", "LAST",
-		"bavu", "claude", "/tmp/one", "live", "just now",
-		"hica", "codex", "/tmp/two", "gone", "5m ago",
-		"s-unknown", "/tmp/three", "unknown", "3h ago",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("the roster does not render %q:\n%s", want, got)
-		}
-	}
-
-	// An empty roster is a sentence, not a bare header: the CLI said so first
-	// and the MCP tool must not word it differently.
-	if empty := FormatRoster(RosterView{}, now, false); empty != "no recent or confirmed available sessions\n" {
-		t.Errorf("an empty roster rendered %q", empty)
-	}
-}
-
-// TestHostStateSeparatesGoneFromUnknown fixes the mapping the HOST column
-// publishes. The pair the probe cannot produce — not alive, not known — is here
-// too: a caller reading "gone" hides mail, and nothing unknowable may reach that
-// word by an accident of switch order.
-func TestHostStateSeparatesGoneFromUnknown(t *testing.T) {
-	for _, tc := range []struct {
-		alive, known bool
-		want         string
-	}{
-		{true, true, "live"},
-		{false, true, "gone"},
-		{false, false, "unknown"},
-		{true, false, "unknown"},
-	} {
-		if got := HostState(tc.alive, tc.known); got != tc.want {
-			t.Errorf("HostState(alive=%t, known=%t) = %q, want %q",
-				tc.alive, tc.known, got, tc.want)
-		}
-	}
-}
-
-// TestRosterReadsAPreExistingSession is the migration's other half.
-//
-// ALTER TABLE ADD COLUMN leaves purpose NULL on every row that already existed,
-// and database/sql refuses to scan NULL into a string. Without the COALESCE in
-// Roster's SELECT the scan fails, and it fails for every session recorded before
-// this shipped — which on the day it ships is all of them — so `pager who` and
-// msg_roster would go down together rather than showing a blank column.
-//
-// The fixture leaves purpose untouched precisely because that is what a real
-// upgraded row looks like; setting it to "" here would test nothing.
-func TestRosterReadsAPreExistingSession(t *testing.T) {
-	st, _ := newStore(t)
-	ctx := t.Context()
-	addSession(t, st, "upgraded", workspace, "")
-
-	var isNull bool
-	if err := st.DB().QueryRowContext(ctx,
-		"SELECT purpose IS NULL FROM sessions WHERE session_id = ?", "upgraded").Scan(&isNull); err != nil {
-		t.Fatalf("read purpose: %v", err)
-	}
-	if !isNull {
-		t.Fatal("the fixture's purpose is not NULL — it no longer stands in for an upgraded row")
-	}
-
-	entries, err := Roster(ctx, st, stale)
-	if err != nil {
-		t.Fatalf("Roster over a row with a NULL purpose: %v", err)
-	}
-	if len(entries.Entries) != 1 {
-		t.Fatalf("Roster returned %d entries, want 1", len(entries.Entries))
-	}
-	if entries.Entries[0].Purpose != "" {
-		t.Errorf("Purpose = %q for a session that never had one, want empty", entries.Entries[0].Purpose)
-	}
-}
-
-// TestRosterCarriesTheHostColumns pins the host columns to the fields they
-// belong in, which the column count alone does not.
-//
-// Roster's SELECT and its Scan are positional, and heartbeat_at, host_start and
-// host_pid are all integers: a swap among them compiles, runs, and hands back
-// numbers that look like the ones asked for. TestRosterNamesAndSkipsStale reads
-// only SessionID and Name, so it stays green through exactly that mistake — and
-// the mistake ages every row wrong or calls a live session gone. The three
-// seeded values are deliberately unlike each other so no two can be confused.
-//
-// The hostless session is the other half: those columns are nullable, and a
-// session that never had a host detected must read as zero rather than fail the
-// scan, because zero is what HostState answers "unknown" to.
-func TestRosterCarriesTheHostColumns(t *testing.T) {
-	st, _ := newStore(t)
-	ctx := t.Context()
-	addSession(t, st, "hosted", workspace, "")
-	addSession(t, st, "hostless", workspace, "")
-	bindHost(t, st, "hosted", 4321, 111222333)
-	heartbeat := st.Now()
-
-	entries, err := Roster(ctx, st, stale)
-	if err != nil {
-		t.Fatalf("Roster: %v", err)
-	}
-	got := map[string]RosterEntry{}
-	for _, e := range entries.Entries {
-		got[e.SessionID] = e
-	}
-
-	hosted, ok := got["hosted"]
-	if !ok {
-		t.Fatal("the roster does not list the hosted session")
-	}
-	if hosted.HostPid != 4321 {
-		t.Errorf("HostPid = %d, want 4321", hosted.HostPid)
-	}
-	if hosted.HostStart != 111222333 {
-		t.Errorf("HostStart = %d, want 111222333", hosted.HostStart)
-	}
-	if hosted.LastSeen != heartbeat {
-		t.Errorf("LastSeen = %d, want the heartbeat %d", hosted.LastSeen, heartbeat)
-	}
-
-	hostless, ok := got["hostless"]
-	if !ok {
-		t.Fatal("the roster does not list the session with no host")
-	}
-	if hostless.HostPid != 0 || hostless.HostStart != 0 {
-		t.Errorf("a session with no host reads pid=%d start=%d, want both zero",
-			hostless.HostPid, hostless.HostStart)
-	}
-}
-
 func TestListReportsState(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
@@ -376,7 +73,7 @@ func TestListReportsState(t *testing.T) {
 // asserted to CONTAIN expired, since the two nest rather than exclude each
 // other.
 func TestListFiltersByDeliveryState(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
@@ -439,7 +136,7 @@ func TestListFiltersByDeliveryState(t *testing.T) {
 // together cannot tell which half of the union does the work, so either clause
 // could be deleted and the suite would stay green.
 func TestWaitingExcludesWhatWasAlreadyListed(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	ctx := t.Context()
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
@@ -478,7 +175,7 @@ func TestWaitingExcludesWhatWasAlreadyListed(t *testing.T) {
 // belongs in neither view — both are asserted here, because the nesting is what
 // a change to one filter alone would break.
 func TestExpiredExcludesWhatWasAlreadyListed(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
@@ -532,7 +229,7 @@ func listedAt(t *testing.T, st *store.Store, id int64) (int64, bool) {
 // millisecond and the assertion would hold whether the guard existed or not —
 // the test would be unable to fail.
 func TestMarkListedKeepsTheFirstSighting(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
 	inboxSession(t, st, "B", "inboxB")
 	id := queue(t, st, "inboxB", "@a", "read me twice")
@@ -567,7 +264,7 @@ func TestMarkListedKeepsTheFirstSighting(t *testing.T) {
 // which is what gives listed_at its one meaning: an agent looked at this while
 // it was still undelivered.
 func TestMarkListedSkipsDeliveredMessages(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	ctx := t.Context()
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
@@ -598,7 +295,7 @@ func TestMarkListedSkipsDeliveredMessages(t *testing.T) {
 // IN () is a SQL syntax error, so the guard is required, and it belongs inside
 // MarkListed the way Claim's does rather than in every caller.
 func TestMarkListedWithNoIDsWritesNothing(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	ctx := t.Context()
 	inboxSession(t, st, "B", "inboxB")
 	untouched := queue(t, st, "inboxB", "@a", "leave me alone")
@@ -620,7 +317,7 @@ func TestMarkListedWithNoIDsWritesNothing(t *testing.T) {
 // path ever started stamping, a person glancing at a queue would consume an
 // agent's mail. List must stay a pure read for every filter.
 func TestListingAloneRecordsNothing(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
@@ -701,63 +398,5 @@ func TestFilterFromPrefersExpired(t *testing.T) {
 			t.Errorf("FilterFrom(waiting=%v, expired=%v) = %d, want %d",
 				tc.waiting, tc.expired, got, tc.want)
 		}
-	}
-}
-
-func TestRosterAndSubstringKeepOldLoadedThreadsAfterHostKeyTransfer(t *testing.T) {
-	st, fake := newStore(t)
-	for _, id := range []string{"idle", "active", "history"} {
-		if err := st.RecordSession(t.Context(), store.SessionRecord{ID: id, Tool: "codex", Root: workspace, HostClient: "codex", HostPid: 4321, HostStart: 123}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mustSetAlias(t, st, "project-idle", "idle")
-	mustSetAlias(t, st, "other-active", "active")
-	mustSetAlias(t, st, "project-history", "history")
-	fake.Advance(26*time.Hour + 31*time.Minute)
-	probe := func(_ context.Context, s presence.Session) presence.Evidence {
-		return presence.Evidence{Host: "live", Thread: map[string]string{"idle": "idle", "active": "active"}[s.ID]}
-	}
-	view, err := Roster(t.Context(), st, stale, RosterOptions{Probe: probe})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(view.Entries) != 2 || view.HiddenUnknown != 1 {
-		t.Fatalf("view=%+v", view)
-	}
-	for _, e := range view.Entries {
-		if e.HostPid != 0 {
-			t.Fatalf("shared key should have moved off loaded session: %+v", e)
-		}
-		if !e.State.Available || e.State.Recent {
-			t.Fatalf("state=%+v", e.State)
-		}
-	}
-	target, err := ResolveTarget(t.Context(), st, "project", stale, probe)
-	if err != nil || target.SessionID != "idle" {
-		t.Fatalf("target=%+v err=%v", target, err)
-	}
-	exact, err := ResolveTarget(t.Context(), st, "project-history", stale, probe)
-	if err != nil || exact.SessionID != "history" {
-		t.Fatalf("exact=%+v err=%v", exact, err)
-	}
-	if text := FormatRoster(view, st.Now(), false); !strings.Contains(text, "1 older session(s) have unknown presence") || !strings.Contains(text, "THREAD") {
-		t.Fatalf("roster=%s", text)
-	}
-	all, err := Roster(t.Context(), st, stale, RosterOptions{All: true, Probe: probe})
-	if err != nil || len(all.Entries) != 3 || all.HiddenUnknown != 0 {
-		t.Fatalf("all=%+v err=%v", all, err)
-	}
-}
-
-func TestFormatRosterIncludesPurposeOnlyWhenRequested(t *testing.T) {
-	view := RosterView{Entries: []RosterEntry{{Name: "named", Tool: "claude", Root: "/repo", LastSeen: 100, State: presence.State{Evidence: presence.Evidence{Host: "unknown", Thread: "unknown"}}, Purpose: "Review stored messages"}}}
-	with := FormatRoster(view, 100, true)
-	without := FormatRoster(view, 100, false)
-	if !strings.Contains(with, "PURPOSE") || !strings.Contains(with, "Review stored messages") {
-		t.Fatalf("purpose output=%s", with)
-	}
-	if strings.Contains(without, "PURPOSE") || strings.Contains(without, "Review stored messages") {
-		t.Fatalf("purpose leaked into compact roster=%s", without)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/peers"
 )
 
 // testTick stands in for wait's one-second tick, so these tests take ticks of
@@ -112,7 +113,7 @@ func TestWait(t *testing.T) {
 	t.Run("mail for another peer does not count", func(t *testing.T) {
 		a, _ := pair(t)
 		c := newNode(t)
-		if _, err := deliver.AddPeer(t.Context(), a.st, "vm2", c.id); err != nil {
+		if _, err := peers.Add(t.Context(), a.st, "vm2", c.id); err != nil {
 			t.Fatalf("a adds vm2: %v", err)
 		}
 		session(t, a, "sa", "sape")
@@ -179,7 +180,7 @@ func TestWait(t *testing.T) {
 		r := startWait(t.Context(), a, "vm", far())
 		time.Sleep(3 * testTick / 2)
 		r.running(t)
-		if err := deliver.RemovePeer(t.Context(), a.st, "vm"); err != nil {
+		if err := peers.Remove(t.Context(), a.st, "vm"); err != nil {
 			t.Fatalf("remove vm: %v", err)
 		}
 		got, code := r.result(t, 4*testTick)

@@ -8,6 +8,7 @@ import (
 	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/codex/codextest"
 	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/store"
 	"github.com/iMUngHee/pager/internal/wake"
 )
@@ -25,7 +26,7 @@ func TestClearWakesFollowsTheInbox(t *testing.T) {
 	if err := st.RecordSession(t.Context(), store.SessionRecord{ID: "t1", Tool: "codex"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := deliver.SetAlias(t.Context(), st, "box", "t1"); err != nil {
+	if _, err := registry.SetAlias(t.Context(), st, "box", "t1"); err != nil {
 		t.Fatal(err)
 	}
 	mail, err := deliver.Send(t.Context(), st, deliver.SendRequest{Alias: "box", Body: "new mail arrived before cleanup", Human: true})

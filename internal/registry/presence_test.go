@@ -1,18 +1,19 @@
-package deliver
+package registry
 
 import (
 	"context"
-	"github.com/iMUngHee/pager/internal/presence"
-	"github.com/iMUngHee/pager/internal/store"
 	"strings"
 	"testing"
+
+	"github.com/iMUngHee/pager/internal/presence"
+	"github.com/iMUngHee/pager/internal/store"
+	"github.com/iMUngHee/pager/internal/store/storetest"
 )
 
-// fixedProbe stands in for a real process lookup. The point of injecting the
-// probe is that a test can state the answer instead of having to arrange a
-// process that produces it — see HostProbe.
-func fixedProbe(alive, known bool) HostProbe {
-	return func(int, int64) (bool, bool) { return alive, known }
+// host stands in for a real process lookup: a test states the answer instead
+// of arranging a process that produces it.
+func host(state string) presence.Probe {
+	return func(context.Context, presence.Session) presence.Evidence { return presence.Evidence{Host: state} }
 }
 
 // TestPresenceOfSeparatesStrandedFromHeld is the decision this type exists to
@@ -23,28 +24,27 @@ func fixedProbe(alive, known bool) HostProbe {
 // which hides a live notification — the same rule the HOST column's "unknown"
 // follows, and the reason Alive returns two booleans rather than one.
 func TestPresenceOfSeparatesStrandedFromHeld(t *testing.T) {
-	st, _ := newStore(t)
-	inboxSession(t, st, "holder", "held")
-	bindHost(t, st, "holder", 4242, 99)
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "holder", workspace, "")
+	mustSetAlias(t, st, "held", "holder")
+	storetest.BindHost(t, st, "holder", 4242, 99)
 	target := Target{Alias: "held", SessionID: "holder"}
 
 	for _, tc := range []struct {
-		name         string
-		alive, known bool
-		want         Presence
+		name, host string
+		want       Presence
 	}{
-		{"the process is still there", true, true, PresenceHeld},
-		{"the process is gone", false, true, PresenceStranded},
-		{"nothing could be asked", false, false, PresenceHeld},
+		{"the process is still there", "live", PresenceHeld},
+		{"the process is gone", "gone", PresenceStranded},
+		{"nothing could be asked", "unknown", PresenceHeld},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := PresenceOf(t.Context(), st, target, fixedProbe(tc.alive, tc.known))
+			got, err := PresenceOf(t.Context(), st, target, host(tc.host))
 			if err != nil {
 				t.Fatalf("PresenceOf: %v", err)
 			}
 			if got != tc.want {
-				t.Errorf("PresenceOf with probe (%t, %t) = %v, want %v",
-					tc.alive, tc.known, got, tc.want)
+				t.Errorf("PresenceOf with host %s = %v, want %v", tc.host, got, tc.want)
 			}
 		})
 	}
@@ -60,8 +60,8 @@ func TestPresenceOfSeparatesStrandedFromHeld(t *testing.T) {
 // PresenceOf has nothing to probe when a target carries no session id, so the
 // branch has to exist and therefore has to be defined.
 func TestPresenceOfHandlesAnAliasWithNoHolder(t *testing.T) {
-	st, _ := newStore(t)
-	orphanAlias(t, st, "stranded")
+	st, _ := storetest.Open(t)
+	storetest.InsertAlias(t, st, "stranded", "")
 
 	// A target with no session id at all, and one naming a session row that is
 	// not there. Both are the same absence.
@@ -69,7 +69,7 @@ func TestPresenceOfHandlesAnAliasWithNoHolder(t *testing.T) {
 		{Alias: "stranded"},
 		{Alias: "stranded", SessionID: "never-recorded"},
 	} {
-		got, err := PresenceOf(t.Context(), st, target, fixedProbe(true, true))
+		got, err := PresenceOf(t.Context(), st, target, host("live"))
 		if err != nil {
 			t.Fatalf("PresenceOf(%+v): %v", target, err)
 		}
@@ -131,13 +131,15 @@ func TestPresenceNoteDistinguishesItsTwoCases(t *testing.T) {
 }
 
 func TestCodexSharedHostGoneDoesNotStrandThread(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	if err := st.RecordSession(t.Context(), store.SessionRecord{ID: "codex", Tool: "codex", Root: workspace}); err != nil {
 		t.Fatal(err)
 	}
 	for _, thread := range []string{"idle", "active", "notLoaded", "unknown"} {
-		observe := func(context.Context, presence.Session) presence.Evidence { return presence.Evidence{Thread: thread} }
-		got, err := PresenceOf(t.Context(), st, Target{Alias: "codex", SessionID: "codex"}, fixedProbe(false, true), observe)
+		observe := func(context.Context, presence.Session) presence.Evidence {
+			return presence.Evidence{Host: "gone", Thread: thread}
+		}
+		got, err := PresenceOf(t.Context(), st, Target{Alias: "codex", SessionID: "codex"}, observe)
 		if err != nil || got != PresenceHeld {
 			t.Fatalf("thread=%s presence=%v err=%v", thread, got, err)
 		}

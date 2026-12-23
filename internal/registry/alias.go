@@ -1,12 +1,11 @@
-// Package deliver implements pager's delivery rules: how a reference resolves
-// to an inbox, who may take over an alias, how causal depth is computed, and
-// which pending messages a hook may claim.
+// Package registry knows who is on this machine: the sessions pager has seen,
+// the names they are addressed by, and what is behind a name now.
 //
 // Most of the correctness here lives in exact SQL conditions rather than in Go
-// control flow. A claim that checks staleness before updating instead of inside
-// the update is a race, not a style preference, so the statements live beside
-// the rules they enforce.
-package deliver
+// control flow. A takeover that checks its evidence before updating instead of
+// inside the update is a race, not a style preference, so the statements live
+// beside the rules they enforce.
+package registry
 
 import (
 	"context"
@@ -69,8 +68,7 @@ func (e *AmbiguousError) Error() string {
 //
 // livesOnly marks the tier filtered through the same presence policy as the
 // default roster. Names are never reclaimed: a name outlives the session that
-// held it, and every session that
-// ever ran leaves one behind. Without this tier the set a person picks from —
+// held it, and every session that ever ran leaves one behind. Without this tier the set a person picks from —
 // what `pager who` lists — keeps shrinking away from the set a reference is
 // resolved against, and abbreviations that were unique when they were learned
 // start colliding with the names of sessions that ended long ago.
@@ -91,13 +89,12 @@ var targetTiers = []struct {
 	{"pm_ref", `SELECT a.alias, COALESCE(a.session_id, '')
 	              FROM aliases a JOIN sessions s ON s.session_id = a.session_id
 	             WHERE s.pm_ref = ?1 OR substr(s.pm_ref, -(length(?1) + 1)) = '/' || ?1`, true, false},
-	// instr rather than LIKE, for the same wildcard reason.
-	{"live substring", `SELECT a.alias, COALESCE(a.session_id, '')
-	                      FROM aliases a
-	                     WHERE instr(a.alias, ?1) > 0
-	                       AND EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = a.session_id)`, false, true},
-	{"substring", `SELECT alias, COALESCE(session_id, '') FROM aliases WHERE instr(alias, ?1) > 0`, false, false},
+	{"live substring", substringQuery, false, true},
+	{"substring", substringQuery, false, false},
 }
+
+// substringQuery uses instr rather than LIKE, for the same wildcard reason.
+const substringQuery = `SELECT alias, COALESCE(session_id, '') FROM aliases WHERE instr(alias, ?1) > 0`
 
 // ResolveTarget maps a sender-supplied reference onto an alias.
 //
@@ -113,38 +110,19 @@ var targetTiers = []struct {
 // keep an older session competing for a short reference. It is passed in rather
 // than read from a package constant so that this matches ClaimAlias,
 // OrphanAliases and Roster, which take the same threshold from their caller.
-func ResolveTarget(ctx context.Context, st *store.Store, ref string, staleAfter time.Duration, probes ...presence.Probe) (Target, error) {
+func ResolveTarget(ctx context.Context, st *store.Store, ref string, staleAfter time.Duration, probe presence.Probe) (Target, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return Target{}, errors.New("empty target reference")
 	}
-	var probe presence.Probe
-	if len(probes) > 0 {
-		probe = probes[0]
-	}
 
 	for _, tier := range targetTiers {
-		args := []any{ref}
-		found, err := matchTargets(ctx, st, tier.query, args...)
+		found, err := matchTargets(ctx, st, tier.query, ref)
+		if err == nil && tier.livesOnly {
+			found, err = visibleTargets(ctx, st, found, staleAfter, probe)
+		}
 		if err != nil {
 			return Target{}, fmt.Errorf("resolve target by %s: %w", tier.name, err)
-		}
-		if tier.livesOnly && len(found) > 0 {
-			view, err := Roster(ctx, st, staleAfter, RosterOptions{Probe: probe})
-			if err != nil {
-				return Target{}, err
-			}
-			visible := make(map[string]bool, len(view.Entries))
-			for _, e := range view.Entries {
-				visible[e.SessionID] = true
-			}
-			eligible := found[:0]
-			for _, t := range found {
-				if visible[t.SessionID] {
-					eligible = append(eligible, t)
-				}
-			}
-			found = eligible
 		}
 		switch {
 		case len(found) == 0:
@@ -181,6 +159,30 @@ func ResolveExact(ctx context.Context, st *store.Store, alias string) (Target, e
 	return found[0], nil
 }
 
+// visibleTargets keeps the targets whose session the default roster would show.
+// Only a session that has gone quiet is observed: a recent one is shown
+// whatever the observation says, and observing can wait on a daemon.
+func visibleTargets(ctx context.Context, st *store.Store, found []Target, staleAfter time.Duration, probe presence.Probe) ([]Target, error) {
+	var visible []Target
+	for _, t := range found {
+		s, ok, err := readSession(ctx, st, t.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		state := presence.Classify(s, presence.Evidence{}, st.Now(), staleAfter)
+		if !state.Recent {
+			state = presence.Classify(s, probe(ctx, s), st.Now(), staleAfter)
+		}
+		if state.Visible() {
+			visible = append(visible, t)
+		}
+	}
+	return visible, nil
+}
+
 // oneSession reports whether every match belongs to the same, known session.
 //
 // The empty check is what keeps orphans out of it: an alias whose holder is
@@ -214,7 +216,7 @@ func primaryTarget(ctx context.Context, st *store.Store, ref, session string) (T
 
 // matchTargets runs one address tier's query.
 func matchTargets(ctx context.Context, st *store.Store, query string, args ...any) ([]Target, error) {
-	rows, err := st.DB().QueryContext(ctx, query, args...)
+	rows, err := st.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -288,28 +290,21 @@ func SetAlias(ctx context.Context, st *store.Store, alias, session string) (bool
 	return n > 0, nil
 }
 
-// ClaimOptions permits a deliberate takeover of a stale unknown holder. A
-// positive runtime observation or a recent hook cannot be overridden.
+// ClaimOptions adjusts what ClaimAlias accepts.
 type ClaimOptions struct {
-	Probe        presence.Probe
+	// AllowUnknown permits a deliberate takeover of a stale unknown holder. A
+	// positive runtime observation or a recent hook cannot be overridden.
 	AllowUnknown bool
 }
 
 // ClaimAlias probes the incumbent, then compares its recorded snapshot in the
 // UPDATE. Runtime observations are not atomic with SQLite, but a hook refresh,
 // host rebind or lease transfer recorded during the probe refuses the claim.
-func ClaimAlias(ctx context.Context, st *store.Store, alias, newSession string, staleAfter time.Duration, options ...ClaimOptions) (bool, error) {
-	var opts ClaimOptions
-	if len(options) > 0 {
-		opts = options[0]
-	}
-	if opts.Probe == nil {
-		opts.Probe = presence.NewProbe()
-	}
+func ClaimAlias(ctx context.Context, st *store.Store, alias, newSession string, staleAfter time.Duration, probe presence.Probe, opts ClaimOptions) (bool, error) {
 	var holder, id, tool, root, hostClient sql.NullString
 	var heartbeat, pid, start sql.NullInt64
 	var generation int64
-	err := st.DB().QueryRowContext(ctx, `
+	err := st.QueryRowContext(ctx, `
   SELECT a.session_id,a.lease_generation,s.session_id,s.tool,s.root,
          s.heartbeat_at,s.host_client,s.host_pid,s.host_start
     FROM aliases a LEFT JOIN sessions s ON s.session_id=a.session_id WHERE a.alias=?`, strings.TrimSpace(alias)).Scan(
@@ -322,7 +317,7 @@ func ClaimAlias(ctx context.Context, st *store.Store, alias, newSession string, 
 	}
 	if id.Valid {
 		session := presence.Session{ID: id.String, Tool: tool.String, Heartbeat: heartbeat.Int64, HostPID: int(pid.Int64), HostStart: start.Int64}
-		state := presence.Classify(session, opts.Probe(ctx, session), st.Now(), staleAfter)
+		state := presence.Classify(session, probe(ctx, session), st.Now(), staleAfter)
 		if !state.Gone && !(opts.AllowUnknown && !state.Recent && !state.Available) {
 			return false, nil
 		}
@@ -351,147 +346,60 @@ func ClaimAlias(ctx context.Context, st *store.Store, alias, newSession string, 
 	return n > 0, nil
 }
 
-// Orphan is an alias whose holder is gone while mail is still waiting for it.
-type Orphan struct {
-	Alias   string
-	Pending int
-}
+// PrimaryAliasOrder ranks the names a session holds: the most recently set one
+// is the one it is known by.
+//
+// That rule is what lets an automatic name be a plain alias row. A session is
+// named when it first runs a hook, and any name a person sets afterwards is
+// newer, so it wins without the schema having to record which name was chosen
+// by whom. SetAlias and ClaimAlias therefore guarantee a strictly increasing
+// timestamp rather than merely writing the clock — see their statements.
+//
+// It is exported for statements elsewhere that name a session from inside a
+// larger query.
+const PrimaryAliasOrder = "ORDER BY updated_at DESC, alias"
 
-// SessionWorkspace returns the root and tool stored against a session, or two
-// empty strings when no row exists yet.
-//
-// Callers pass the result to OrphanAliases, which matches an alias on exactly
-// this pair. Reading the stored row rather than whatever the caller holds is the
-// same rule workspaceKnown records for the naming path: a hook whose host
-// detection just failed carries an empty tool, but RecordSession leaves an
-// already-known value in place, so the session's workspace is still known even
-// though this particular invocation could not see it. Judging from the caller's
-// own record instead makes the orphan hint disappear for exactly as long as
-// detection keeps missing.
-//
-// A missing row is not an error for the same reason it is not one there: a
-// session that has never been recorded simply has no workspace, and the caller's
-// empty-string check already covers it.
-func SessionWorkspace(ctx context.Context, st *store.Store, session string) (root, tool string, err error) {
-	err = st.DB().QueryRowContext(ctx,
-		"SELECT root, tool FROM sessions WHERE session_id = ?", session).Scan(&root, &tool)
+// PrimaryAlias returns the alias a session is best known by, or "" when it has
+// none.
+func PrimaryAlias(ctx context.Context, q store.Querier, session string) (string, error) {
+	var alias string
+	err := q.QueryRowContext(ctx,
+		"SELECT alias FROM aliases WHERE session_id = ? "+PrimaryAliasOrder+" LIMIT 1", session).Scan(&alias)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", nil
+		return "", nil
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("read session workspace: %w", err)
+		return "", fmt.Errorf("read primary alias: %w", err)
 	}
-	return root, tool, nil
+	return alias, nil
 }
 
-// OrphanHint returns the orphans to offer session for takeover, and spends the
-// one hint a session gets when it returns any.
-//
-// The hint is checked first: a session that has shown it has nothing more to
-// learn here, and hooks ask on every prompt. A session whose workspace is not
-// known yet gets no orphans, because none can be matched to it.
-func OrphanHint(ctx context.Context, st *store.Store, session string, staleAfter time.Duration) ([]Orphan, error) {
-	var root, tool string
-	var unspent bool
-	err := st.DB().QueryRowContext(ctx,
-		"SELECT root, tool, claim_hint_at IS NULL FROM sessions WHERE session_id = ?", session).Scan(&root, &tool, &unspent)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
+// LiveNames lists the names a sender on another store could have meant: for
+// each session that ran a hook at or after since, the one name it is best known
+// by, in name order and at most limit of them. A session holding an automatic
+// name and a chosen one is offered once. Legacy names holding '@' are left
+// out — quoted in a bounce, one would read as an address on another store.
+func LiveNames(ctx context.Context, q store.Querier, since int64, limit int) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `
+		SELECT name FROM (
+		  SELECT (SELECT a.alias FROM aliases a
+		           WHERE a.session_id = s.session_id AND instr(a.alias, '@') = 0
+		           `+PrimaryAliasOrder+` LIMIT 1) AS name
+		    FROM sessions s
+		   WHERE s.heartbeat_at >= ?)
+		 WHERE name IS NOT NULL
+		 ORDER BY name LIMIT ?`, since, limit)
 	if err != nil {
-		return nil, fmt.Errorf("read claim hint: %w", err)
+		return nil, fmt.Errorf("list live names: %w", err)
 	}
-	if !unspent || root == "" || tool == "" {
-		return nil, nil
-	}
-	orphans, err := OrphanAliases(ctx, st, root, tool, staleAfter, presence.ObserveHost)
-	if err != nil || len(orphans) == 0 {
-		return nil, err
-	}
-	// Reserved rather than trusted from the read above, so concurrent hooks
-	// cannot each decide they are the first.
-	mine, err := TakeClaimHint(ctx, st, session)
-	if err != nil || !mine {
-		return nil, err
-	}
-	return orphans, nil
-}
-
-// OrphanAliases lists the orphans in one workspace.
-//
-// Undelivered mail is part of the definition on purpose. An alias whose session
-// simply ended, with nothing waiting, is not a problem to solve and suggesting
-// a takeover for it would be noise.
-func OrphanAliases(ctx context.Context, st *store.Store, root, tool string, staleAfter time.Duration, probes ...presence.Probe) ([]Orphan, error) {
-	probe := presence.NewProbe()
-	if len(probes) > 0 && probes[0] != nil {
-		probe = probes[0]
-	}
-	rows, err := st.DB().QueryContext(ctx, `
-  SELECT a.alias,count(m.id),COALESCE(s.session_id,''),COALESCE(s.tool,''),
-         COALESCE(s.heartbeat_at,0),COALESCE(s.host_pid,0),COALESCE(s.host_start,0)
-    FROM aliases a
-    JOIN messages m ON m.alias=a.alias AND m.delivered_at IS NULL AND m.dst_peer IS NULL
-    LEFT JOIN sessions s ON s.session_id=a.session_id
-   WHERE a.root=? AND a.tool=? GROUP BY a.alias ORDER BY a.alias`, root, tool)
-	if err != nil {
-		return nil, fmt.Errorf("list orphan aliases: %w", err)
-	}
-	type candidate struct {
-		orphan  Orphan
-		session presence.Session
-	}
-	var candidates []candidate
+	defer rows.Close()
+	var names []string
 	for rows.Next() {
-		var c candidate
-		if err := rows.Scan(&c.orphan.Alias, &c.orphan.Pending, &c.session.ID, &c.session.Tool, &c.session.Heartbeat, &c.session.HostPID, &c.session.HostStart); err != nil {
-			rows.Close()
+		var n string
+		if err := rows.Scan(&n); err != nil {
 			return nil, err
 		}
-		candidates = append(candidates, c)
+		names = append(names, n)
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	var orphans []Orphan
-	for _, c := range candidates {
-		if c.session.ID == "" || presence.Classify(c.session, probe(ctx, c.session), st.Now(), staleAfter).Gone {
-			orphans = append(orphans, c.orphan)
-		}
-	}
-	return orphans, nil
-}
-
-// TakeClaimHint reserves the single orphan hint a session is allowed to show,
-// reporting whether this caller got it.
-//
-// Reserving it with a conditional update rather than reading the column and
-// then writing it is what keeps concurrent hooks in one session from each
-// deciding they are the first.
-func TakeClaimHint(ctx context.Context, st *store.Store, session string) (bool, error) {
-	res, err := st.Exec(ctx,
-		"UPDATE sessions SET claim_hint_at = ? WHERE session_id = ? AND claim_hint_at IS NULL",
-		st.Now(), session)
-	if err != nil {
-		return false, fmt.Errorf("take claim hint: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("take claim hint: %w", err)
-	}
-	return n > 0, nil
-}
-
-// LeaseGeneration returns an alias's takeover counter, or sql.ErrNoRows when
-// the alias does not exist.
-func LeaseGeneration(ctx context.Context, st *store.Store, alias string) (int, error) {
-	var gen int
-	err := st.DB().QueryRowContext(ctx,
-		"SELECT lease_generation FROM aliases WHERE alias = ?", alias).Scan(&gen)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("read lease generation: %w", err)
-	}
-	return gen, err
+	return names, rows.Err()
 }

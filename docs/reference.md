@@ -84,7 +84,7 @@ outcomes retain the line above. Codex host disappearance stays unknown at the
 thread level, so it never creates that stranded diagnosis on its own.
 
 The CLI and MCP `msg_send` print the **same sentence**, from one place
-(`deliver.Presence.Note`).
+(`registry.Presence.Note`).
 
 ## The guarantee
 

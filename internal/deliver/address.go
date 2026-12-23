@@ -2,11 +2,11 @@ package deliver
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/iMUngHee/pager/internal/peers"
 	"github.com/iMUngHee/pager/internal/store"
 )
 
@@ -42,7 +42,7 @@ func ParseAddress(ctx context.Context, st *store.Store, target string) (Address,
 	}
 
 	var legacy int
-	if err := st.DB().QueryRowContext(ctx,
+	if err := st.QueryRowContext(ctx,
 		"SELECT count(*) FROM aliases WHERE alias = ?", ref).Scan(&legacy); err != nil {
 		return Address{}, fmt.Errorf("resolve %q: %w", ref, err)
 	}
@@ -51,11 +51,9 @@ func ParseAddress(ctx context.Context, st *store.Store, target string) (Address,
 	}
 
 	local, peer := ref[:at], strings.ToLower(ref[at+1:])
-	var name string
-	err := st.DB().QueryRowContext(ctx, "SELECT name FROM peers WHERE name = ?", peer).Scan(&name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Address{}, fmt.Errorf("%w %q in %q: no store is registered under that name (pager peer ls)",
-			ErrUnknownPeer, peer, ref)
+	_, err := peers.Lookup(ctx, st, peer)
+	if errors.Is(err, peers.ErrUnknown) {
+		return Address{}, fmt.Errorf("%w in %q: no store is registered under that name (pager peer ls)", err, ref)
 	}
 	if err != nil {
 		return Address{}, fmt.Errorf("resolve %q: %w", ref, err)

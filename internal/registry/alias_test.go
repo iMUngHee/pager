@@ -1,47 +1,27 @@
-package deliver
+package registry
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/presence"
 	"github.com/iMUngHee/pager/internal/store"
+	"github.com/iMUngHee/pager/internal/store/storetest"
 )
 
-var testBase = time.Date(2026, 8, 4, 12, 0, 0, 0, time.UTC)
-
 const (
-	workspace = "/tmp/workspace"
+	workspace = storetest.Workspace
 	tool      = "claude"
 	stale     = store.DefaultStale
 )
 
-func newStore(t *testing.T) (*store.Store, *clock.Fake) {
-	t.Helper()
-	fake := clock.NewFake(testBase)
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), ".pager", "msg.db"), fake)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	return st, fake
-}
-
-// addSession registers a session and heartbeats it at the clock's current time.
-func addSession(t *testing.T, st *store.Store, id, root, pmRef string) {
-	t.Helper()
-	if err := st.RecordSession(t.Context(), store.SessionRecord{
-		ID: id, Tool: tool, Root: root, PMRef: pmRef,
-	}); err != nil {
-		t.Fatalf("record session %s: %v", id, err)
-	}
-}
+// unseen observes nothing about any session.
+func unseen(context.Context, presence.Session) presence.Evidence { return presence.Evidence{} }
 
 func mustSetAlias(t *testing.T, st *store.Store, alias, session string) {
 	t.Helper()
@@ -64,6 +44,17 @@ func addPending(t *testing.T, st *store.Store, alias string) {
 	}
 }
 
+// leaseGeneration is an alias's takeover counter.
+func leaseGeneration(t *testing.T, st *store.Store, alias string) int {
+	t.Helper()
+	var gen int
+	if err := st.QueryRowContext(t.Context(),
+		"SELECT lease_generation FROM aliases WHERE alias = ?", alias).Scan(&gen); err != nil {
+		t.Fatalf("read lease generation of %s: %v", alias, err)
+	}
+	return gen
+}
+
 func aliasHolder(t *testing.T, st *store.Store, alias string) string {
 	t.Helper()
 	var holder string
@@ -75,11 +66,11 @@ func aliasHolder(t *testing.T, st *store.Store, alias string) string {
 }
 
 func TestResolveTargetTierOrder(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	ctx := t.Context()
 
-	addSession(t, st, "session-alpha", workspace, "CORE/pager-core-delivery")
-	addSession(t, st, "session-beta", workspace, "")
+	storetest.AddSession(t, st, "session-alpha", workspace, "CORE/pager-core-delivery")
+	storetest.AddSession(t, st, "session-beta", workspace, "")
 	mustSetAlias(t, st, "inbox", "session-alpha")
 	mustSetAlias(t, st, "review-queue", "session-beta")
 
@@ -91,7 +82,7 @@ func TestResolveTargetTierOrder(t *testing.T) {
 		{"unique substring", "review", "review-queue"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ResolveTarget(ctx, st, tc.ref, stale)
+			got, err := ResolveTarget(ctx, st, tc.ref, stale, unseen)
 			if err != nil {
 				t.Fatalf("ResolveTarget(%q): %v", tc.ref, err)
 			}
@@ -106,12 +97,12 @@ func TestResolveTargetTierOrder(t *testing.T) {
 // complete alias and also a substring of another; the exact match must win
 // rather than the reference being called ambiguous.
 func TestResolveTargetExactBeatsSubstring(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "s1", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "s1", workspace, "")
 	mustSetAlias(t, st, "in", "s1")
 	mustSetAlias(t, st, "inbox", "s1")
 
-	got, err := ResolveTarget(t.Context(), st, "in", stale)
+	got, err := ResolveTarget(t.Context(), st, "in", stale, unseen)
 	if err != nil {
 		t.Fatalf("ResolveTarget: %v", err)
 	}
@@ -121,12 +112,12 @@ func TestResolveTargetExactBeatsSubstring(t *testing.T) {
 }
 
 func TestResolveTargetAmbiguous(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "s1", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "s1", workspace, "")
 	mustSetAlias(t, st, "review-a", "s1")
 	mustSetAlias(t, st, "review-b", "s1")
 
-	_, err := ResolveTarget(t.Context(), st, "review", stale)
+	_, err := ResolveTarget(t.Context(), st, "review", stale, unseen)
 	var ambiguous *AmbiguousError
 	if !errors.As(err, &ambiguous) {
 		t.Fatalf("err = %v, want an AmbiguousError", err)
@@ -142,9 +133,9 @@ func TestResolveTargetAmbiguous(t *testing.T) {
 // one a person set — the old rule called that ambiguous and refused to deliver
 // to a session that was never in doubt.
 func TestResolveTargetFoldsOneSession(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	ctx := t.Context()
-	addSession(t, st, "s1", workspace, "CORE/some-item")
+	storetest.AddSession(t, st, "s1", workspace, "CORE/some-item")
 
 	if _, assigned, err := ensureAutoAlias(ctx, st, "s1", func(int) (string, error) { return "bavu", nil }); err != nil || !assigned {
 		t.Fatalf("ensureAutoAlias: assigned %v, err %v", assigned, err)
@@ -152,7 +143,7 @@ func TestResolveTargetFoldsOneSession(t *testing.T) {
 	mustSetAlias(t, st, "frontend", "s1")
 
 	for _, ref := range []string{"s1", "some-item", "CORE/some-item"} {
-		got, err := ResolveTarget(ctx, st, ref, stale)
+		got, err := ResolveTarget(ctx, st, ref, stale, unseen)
 		if err != nil {
 			t.Fatalf("ResolveTarget(%q): %v", ref, err)
 		}
@@ -169,13 +160,13 @@ func TestResolveTargetFoldsOneSession(t *testing.T) {
 // sessions can carry the same pm ref, and collapsing those to one name would
 // deliver to whichever happened to sort first — a wrong session, silently.
 func TestResolveTargetAmbiguousAcrossSessions(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "s1", workspace, "CORE/shared")
-	addSession(t, st, "s2", workspace, "CORE/shared")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "s1", workspace, "CORE/shared")
+	storetest.AddSession(t, st, "s2", workspace, "CORE/shared")
 	mustSetAlias(t, st, "one", "s1")
 	mustSetAlias(t, st, "two", "s2")
 
-	_, err := ResolveTarget(t.Context(), st, "shared", stale)
+	_, err := ResolveTarget(t.Context(), st, "shared", stale, unseen)
 	var ambiguous *AmbiguousError
 	if !errors.As(err, &ambiguous) {
 		t.Fatalf("err = %v, want an AmbiguousError", err)
@@ -192,18 +183,18 @@ func TestResolveTargetAmbiguousAcrossSessions(t *testing.T) {
 // was unique when it was learned would start colliding with the name of a
 // session that ended weeks ago.
 func TestResolveTargetSkipsDeadOnSubstring(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
 
-	addSession(t, st, "departed", workspace, "")
+	storetest.AddSession(t, st, "departed", workspace, "")
 	mustSetAlias(t, st, "fide", "departed")
 
 	// Long enough that "departed" stops counting as reachable.
 	fake.Advance(stale + time.Hour)
-	addSession(t, st, "here", workspace, "")
+	storetest.AddSession(t, st, "here", workspace, "")
 	mustSetAlias(t, st, "config", "here")
 
-	got, err := ResolveTarget(ctx, st, "fi", stale)
+	got, err := ResolveTarget(ctx, st, "fi", stale, unseen)
 	if err != nil {
 		t.Fatalf(`ResolveTarget("fi"): %v`, err)
 	}
@@ -217,19 +208,19 @@ func TestResolveTargetSkipsDeadOnSubstring(t *testing.T) {
 // the candidate list is the answer they act on — so a name nobody is behind has
 // no business being in it.
 func TestResolveTargetAmbiguousAmongLive(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
 
-	addSession(t, st, "departed", workspace, "")
+	storetest.AddSession(t, st, "departed", workspace, "")
 	mustSetAlias(t, st, "review-old", "departed")
 
 	fake.Advance(stale + time.Hour)
-	addSession(t, st, "s1", workspace, "")
-	addSession(t, st, "s2", workspace, "")
+	storetest.AddSession(t, st, "s1", workspace, "")
+	storetest.AddSession(t, st, "s2", workspace, "")
 	mustSetAlias(t, st, "review-a", "s1")
 	mustSetAlias(t, st, "review-b", "s2")
 
-	_, err := ResolveTarget(ctx, st, "review", stale)
+	_, err := ResolveTarget(ctx, st, "review", stale, unseen)
 	var ambiguous *AmbiguousError
 	if !errors.As(err, &ambiguous) {
 		t.Fatalf("err = %v, want an AmbiguousError", err)
@@ -249,14 +240,14 @@ func TestResolveTargetAmbiguousAmongLive(t *testing.T) {
 // until someone claims the alias — so narrowing the search must not make those
 // names unreachable, only outrankable.
 func TestResolveTargetFallsBackToDead(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
 
-	addSession(t, st, "departed", workspace, "")
+	storetest.AddSession(t, st, "departed", workspace, "")
 	mustSetAlias(t, st, "fide", "departed")
 	fake.Advance(stale + time.Hour)
 
-	got, err := ResolveTarget(ctx, st, "fid", stale)
+	got, err := ResolveTarget(ctx, st, "fid", stale, unseen)
 	if err != nil {
 		t.Fatalf(`ResolveTarget("fid"): %v`, err)
 	}
@@ -270,17 +261,17 @@ func TestResolveTargetFallsBackToDead(t *testing.T) {
 // session by the name it was given is exactly what the orphan hint tells a
 // person to do.
 func TestResolveTargetExactReachesDead(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
 
-	addSession(t, st, "departed", workspace, "")
+	storetest.AddSession(t, st, "departed", workspace, "")
 	mustSetAlias(t, st, "fide", "departed")
 
 	fake.Advance(stale + time.Hour)
-	addSession(t, st, "here", workspace, "")
+	storetest.AddSession(t, st, "here", workspace, "")
 	mustSetAlias(t, st, "config", "here")
 
-	got, err := ResolveTarget(ctx, st, "fide", stale)
+	got, err := ResolveTarget(ctx, st, "fide", stale, unseen)
 	if err != nil {
 		t.Fatalf(`ResolveTarget("fide"): %v`, err)
 	}
@@ -289,53 +280,14 @@ func TestResolveTargetExactReachesDead(t *testing.T) {
 	}
 }
 
-// TestClaimTransfersAutoName: automatic names are never reclaimed by the
-// system, but a person can still take one over. Mail addressed to a session
-// that is gone would otherwise be stranded, since claiming is the only way to
-// reach an inbox whose holder ended.
-func TestClaimTransfersAutoName(t *testing.T) {
-	st, fake := newStore(t)
-	ctx := t.Context()
-	addSession(t, st, "old", workspace, "")
-	if _, assigned, err := ensureAutoAlias(ctx, st, "old", func(int) (string, error) { return "bavu", nil }); err != nil || !assigned {
-		t.Fatalf("ensureAutoAlias: assigned %v, err %v", assigned, err)
-	}
-	addPending(t, st, "bavu")
-
-	fake.Advance(stale + time.Hour)
-	addSession(t, st, "new", workspace, "")
-
-	ok, err := ClaimAlias(ctx, st, "bavu", "new", stale, ClaimOptions{AllowUnknown: true})
-	if err != nil {
-		t.Fatalf("ClaimAlias: %v", err)
-	}
-	if !ok {
-		t.Fatal("an automatic name could not be claimed from a session that is gone")
-	}
-	if holder := aliasHolder(t, st, "bavu"); holder != "new" {
-		t.Errorf("holder = %q, want %q", holder, "new")
-	}
-	if primary, err := PrimaryAlias(ctx, st, "new"); err != nil || primary != "bavu" {
-		t.Errorf("primary alias of the claimant = %q (err %v), want %q", primary, err, "bavu")
-	}
-
-	waiting, _, err := Candidates(ctx, st, "new", DefaultLimits())
-	if err != nil {
-		t.Fatalf("Candidates: %v", err)
-	}
-	if len(waiting) != 1 {
-		t.Errorf("the claimant has %d messages waiting, want the 1 left behind", len(waiting))
-	}
-}
-
 // TestPrunePreservesAutoName: names outlive the messages sent to them. Prune
 // deletes messages only, and a name that disappeared with its last message
 // would become free to hand to a different session — the surprise that
 // automatic names are specifically built to avoid.
 func TestPrunePreservesAutoName(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
-	addSession(t, st, "s1", workspace, "")
+	storetest.AddSession(t, st, "s1", workspace, "")
 	name, _, err := ensureAutoAlias(ctx, st, "s1", func(int) (string, error) { return "bavu", nil })
 	if err != nil {
 		t.Fatalf("ensureAutoAlias: %v", err)
@@ -352,23 +304,23 @@ func TestPrunePreservesAutoName(t *testing.T) {
 }
 
 func TestResolveTargetNoMatch(t *testing.T) {
-	st, _ := newStore(t)
-	if _, err := ResolveTarget(t.Context(), st, "nobody", stale); !errors.Is(err, ErrNoTarget) {
+	st, _ := storetest.Open(t)
+	if _, err := ResolveTarget(t.Context(), st, "nobody", stale, unseen); !errors.Is(err, ErrNoTarget) {
 		t.Errorf("err = %v, want ErrNoTarget", err)
 	}
 }
 
 func TestSetAliasIsIdempotentForItsOwner(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "s1", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "s1", workspace, "")
 	mustSetAlias(t, st, "inbox", "s1")
 	mustSetAlias(t, st, "inbox", "s1") // must not fail
 }
 
 func TestSetAliasRefusesAnotherSessionsAlias(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "s1", workspace, "")
-	addSession(t, st, "s2", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "s1", workspace, "")
+	storetest.AddSession(t, st, "s2", workspace, "")
 	mustSetAlias(t, st, "inbox", "s1")
 
 	ok, err := SetAlias(t.Context(), st, "inbox", "s2")
@@ -387,12 +339,12 @@ func TestSetAliasRefusesAnotherSessionsAlias(t *testing.T) {
 // matching workspace and a stale incumbent used to be enough to inherit an
 // inbox, so today's session would silently receive yesterday's mail.
 func TestNoAutomaticHandover(t *testing.T) {
-	st, fake := newStore(t)
-	addSession(t, st, "yesterday", workspace, "")
+	st, fake := storetest.Open(t)
+	storetest.AddSession(t, st, "yesterday", workspace, "")
 	mustSetAlias(t, st, "inbox", "yesterday")
 
 	fake.Advance(stale + time.Hour) // yesterday's session goes stale
-	addSession(t, st, "today", workspace, "")
+	storetest.AddSession(t, st, "today", workspace, "")
 
 	if got := aliasHolder(t, st, "inbox"); got != "yesterday" {
 		t.Errorf("holder = %q, want it unchanged at %q — attaching must not inherit", got, "yesterday")
@@ -400,20 +352,17 @@ func TestNoAutomaticHandover(t *testing.T) {
 }
 
 func TestClaimAliasTakesOverStaleHolder(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
-	addSession(t, st, "old", workspace, "")
+	storetest.AddSession(t, st, "old", workspace, "")
 	mustSetAlias(t, st, "inbox", "old")
 
-	before, err := LeaseGeneration(ctx, st, "inbox")
-	if err != nil {
-		t.Fatalf("LeaseGeneration: %v", err)
-	}
+	before := leaseGeneration(t, st, "inbox")
 
 	fake.Advance(stale + time.Hour)
-	addSession(t, st, "new", workspace, "")
+	storetest.AddSession(t, st, "new", workspace, "")
 
-	ok, err := ClaimAlias(ctx, st, "inbox", "new", stale, ClaimOptions{AllowUnknown: true})
+	ok, err := ClaimAlias(ctx, st, "inbox", "new", stale, unseen, ClaimOptions{AllowUnknown: true})
 	if err != nil {
 		t.Fatalf("ClaimAlias: %v", err)
 	}
@@ -423,10 +372,7 @@ func TestClaimAliasTakesOverStaleHolder(t *testing.T) {
 	if got := aliasHolder(t, st, "inbox"); got != "new" {
 		t.Errorf("holder = %q, want %q", got, "new")
 	}
-	after, err := LeaseGeneration(ctx, st, "inbox")
-	if err != nil {
-		t.Fatalf("LeaseGeneration: %v", err)
-	}
+	after := leaseGeneration(t, st, "inbox")
 	if after != before+1 {
 		t.Errorf("lease_generation = %d, want %d", after, before+1)
 	}
@@ -436,18 +382,18 @@ func TestClaimAliasTakesOverStaleHolder(t *testing.T) {
 // incumbent as stale, but the incumbent heartbeats before the claim lands. With
 // the staleness test inside the UPDATE, the claim simply matches no rows.
 func TestClaimRejectsLiveSession(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
-	addSession(t, st, "incumbent", workspace, "")
+	storetest.AddSession(t, st, "incumbent", workspace, "")
 	mustSetAlias(t, st, "inbox", "incumbent")
 
 	fake.Advance(stale + time.Hour)
-	addSession(t, st, "claimant", workspace, "")
+	storetest.AddSession(t, st, "claimant", workspace, "")
 
 	// ... and the incumbent comes back to life between observation and claim.
-	addSession(t, st, "incumbent", workspace, "")
+	storetest.AddSession(t, st, "incumbent", workspace, "")
 
-	ok, err := ClaimAlias(ctx, st, "inbox", "claimant", stale)
+	ok, err := ClaimAlias(ctx, st, "inbox", "claimant", stale, unseen, ClaimOptions{})
 	if err != nil {
 		t.Fatalf("ClaimAlias: %v", err)
 	}
@@ -462,14 +408,14 @@ func TestClaimRejectsLiveSession(t *testing.T) {
 // TestClaimRejectsForeignWorkspace proves the isolation is the CAS's own doing
 // — there is no separate workspace check to forget.
 func TestClaimRejectsForeignWorkspace(t *testing.T) {
-	st, fake := newStore(t)
-	addSession(t, st, "old", workspace, "")
+	st, fake := storetest.Open(t)
+	storetest.AddSession(t, st, "old", workspace, "")
 	mustSetAlias(t, st, "inbox", "old")
 
 	fake.Advance(stale + time.Hour)
-	addSession(t, st, "outsider", "/tmp/other-workspace", "")
+	storetest.AddSession(t, st, "outsider", "/tmp/other-workspace", "")
 
-	ok, err := ClaimAlias(t.Context(), st, "inbox", "outsider", stale)
+	ok, err := ClaimAlias(t.Context(), st, "inbox", "outsider", stale, unseen, ClaimOptions{})
 	if err != nil {
 		t.Fatalf("ClaimAlias: %v", err)
 	}
@@ -481,14 +427,14 @@ func TestClaimRejectsForeignWorkspace(t *testing.T) {
 // TestClaimRejectsStaleClaimant closes the other half: a session that is itself
 // gone cannot collect an inbox on its way out.
 func TestClaimRejectsStaleClaimant(t *testing.T) {
-	st, fake := newStore(t)
-	addSession(t, st, "old", workspace, "")
+	st, fake := storetest.Open(t)
+	storetest.AddSession(t, st, "old", workspace, "")
 	mustSetAlias(t, st, "inbox", "old")
-	addSession(t, st, "alsoOld", workspace, "")
+	storetest.AddSession(t, st, "alsoOld", workspace, "")
 
 	fake.Advance(stale + time.Hour) // both are now stale
 
-	ok, err := ClaimAlias(t.Context(), st, "inbox", "alsoOld", stale)
+	ok, err := ClaimAlias(t.Context(), st, "inbox", "alsoOld", stale, unseen, ClaimOptions{})
 	if err != nil {
 		t.Fatalf("ClaimAlias: %v", err)
 	}
@@ -498,12 +444,12 @@ func TestClaimRejectsStaleClaimant(t *testing.T) {
 }
 
 func TestClaimRejectsUnknownSession(t *testing.T) {
-	st, fake := newStore(t)
-	addSession(t, st, "old", workspace, "")
+	st, fake := storetest.Open(t)
+	storetest.AddSession(t, st, "old", workspace, "")
 	mustSetAlias(t, st, "inbox", "old")
 	fake.Advance(stale + time.Hour)
 
-	ok, err := ClaimAlias(t.Context(), st, "inbox", "never-attached", stale)
+	ok, err := ClaimAlias(t.Context(), st, "inbox", "never-attached", stale, unseen, ClaimOptions{})
 	if err != nil {
 		t.Fatalf("ClaimAlias: %v", err)
 	}
@@ -515,14 +461,14 @@ func TestClaimRejectsUnknownSession(t *testing.T) {
 // TestConcurrentClaimAlias forces the race the CAS exists for: several live
 // sessions all observe the same stale incumbent and claim at once.
 func TestConcurrentClaimAlias(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	const claimants = 8
 
-	addSession(t, st, "old", workspace, "")
+	storetest.AddSession(t, st, "old", workspace, "")
 	mustSetAlias(t, st, "inbox", "old")
 	fake.Advance(stale + time.Hour)
 	for i := range claimants {
-		addSession(t, st, claimantID(i), workspace, "")
+		storetest.AddSession(t, st, claimantID(i), workspace, "")
 	}
 
 	start := make(chan struct{})
@@ -532,7 +478,7 @@ func TestConcurrentClaimAlias(t *testing.T) {
 	for i := range claimants {
 		wg.Go(func() {
 			<-start
-			won[i], errs[i] = ClaimAlias(context.Background(), st, "inbox", claimantID(i), stale, ClaimOptions{AllowUnknown: true})
+			won[i], errs[i] = ClaimAlias(context.Background(), st, "inbox", claimantID(i), stale, unseen, ClaimOptions{AllowUnknown: true})
 		})
 	}
 	close(start)
@@ -551,100 +497,13 @@ func TestConcurrentClaimAlias(t *testing.T) {
 		t.Errorf("%d claimants won, want exactly 1", winners)
 	}
 
-	gen, err := LeaseGeneration(t.Context(), st, "inbox")
-	if err != nil {
-		t.Fatalf("LeaseGeneration: %v", err)
-	}
+	gen := leaseGeneration(t, st, "inbox")
 	if gen != 1 {
 		t.Errorf("lease_generation = %d, want 1 — one takeover, not %d", gen, gen)
 	}
 }
 
 func claimantID(i int) string { return "claimant-" + string(rune('a'+i)) }
-
-// TestHintClaimedOnce covers concurrent hooks inside one session: the
-// once-per-session orphan hint must be reserved, not merely checked.
-func TestHintClaimedOnce(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "s1", workspace, "")
-
-	const hooks = 8
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	got := make([]bool, hooks)
-	errs := make([]error, hooks)
-	for i := range hooks {
-		wg.Go(func() {
-			<-start
-			got[i], errs[i] = TakeClaimHint(context.Background(), st, "s1")
-		})
-	}
-	close(start)
-	wg.Wait()
-
-	holders := 0
-	for i, err := range errs {
-		if err != nil {
-			t.Fatalf("hook %d: %v", i, err)
-		}
-		if got[i] {
-			holders++
-		}
-	}
-	if holders != 1 {
-		t.Errorf("%d hooks showed the hint, want exactly 1", holders)
-	}
-}
-
-// TestOrphanAliases pins the definition: gone holder *and* waiting mail. An
-// alias whose session merely ended is not something to prompt about.
-func TestOrphanAliases(t *testing.T) {
-	st, fake := newStore(t)
-	ctx := t.Context()
-
-	addSession(t, st, "gone", workspace, "")
-	addSession(t, st, "gone-quiet", workspace, "")
-	bindHost(t, st, "gone", 99999999, 1)
-	mustSetAlias(t, st, "has-mail", "gone")
-	mustSetAlias(t, st, "no-mail", "gone-quiet")
-	addPending(t, st, "has-mail")
-
-	fake.Advance(stale + time.Hour)
-
-	// A live session in the same workspace, with mail, must not look orphaned.
-	addSession(t, st, "live", workspace, "")
-	mustSetAlias(t, st, "live-inbox", "live")
-	addPending(t, st, "live-inbox")
-
-	orphans, err := OrphanAliases(ctx, st, workspace, tool, stale)
-	if err != nil {
-		t.Fatalf("OrphanAliases: %v", err)
-	}
-	if len(orphans) != 1 {
-		t.Fatalf("orphans = %+v, want only has-mail", orphans)
-	}
-	if orphans[0].Alias != "has-mail" || orphans[0].Pending != 1 {
-		t.Errorf("orphan = %+v, want {has-mail 1}", orphans[0])
-	}
-}
-
-// TestOrphanAliasesIsolatedByWorkspace keeps a hint in one repository from
-// advertising an inbox that belongs to another.
-func TestOrphanAliasesIsolatedByWorkspace(t *testing.T) {
-	st, fake := newStore(t)
-	addSession(t, st, "elsewhere", "/tmp/other-workspace", "")
-	mustSetAlias(t, st, "far-inbox", "elsewhere")
-	addPending(t, st, "far-inbox")
-	fake.Advance(stale + time.Hour)
-
-	orphans, err := OrphanAliases(t.Context(), st, workspace, tool, stale)
-	if err != nil {
-		t.Fatalf("OrphanAliases: %v", err)
-	}
-	if len(orphans) != 0 {
-		t.Errorf("orphans = %+v, want none from another workspace", orphans)
-	}
-}
 
 func TestClaimUsesEvidenceInsteadOfAge(t *testing.T) {
 	for _, tc := range []struct {
@@ -661,7 +520,7 @@ func TestClaimUsesEvidenceInsteadOfAge(t *testing.T) {
 		{name: "shared gone is not proven gone", host: "gone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st, fake := newStore(t)
+			st, fake := storetest.Open(t)
 			if err := st.RecordSession(t.Context(), store.SessionRecord{ID: "old", Tool: "codex", Root: workspace}); err != nil {
 				t.Fatal(err)
 			}
@@ -680,7 +539,7 @@ func TestClaimUsesEvidenceInsteadOfAge(t *testing.T) {
 			if err != nil || len(orphans) != 0 {
 				t.Fatalf("unknown/loaded holder suggested as orphan: %v %v", orphans, err)
 			}
-			ok, err := ClaimAlias(t.Context(), st, "inbox", "new", stale, ClaimOptions{Probe: probe, AllowUnknown: tc.allow})
+			ok, err := ClaimAlias(t.Context(), st, "inbox", "new", stale, probe, ClaimOptions{AllowUnknown: tc.allow})
 			if err != nil || ok != tc.want {
 				t.Fatalf("claim=%v err=%v want=%v", ok, err, tc.want)
 			}
@@ -697,19 +556,19 @@ func TestClaimSnapshotRejectsChangesDuringProbe(t *testing.T) {
 		"UPDATE sessions SET root='/other' WHERE session_id='old'",
 	} {
 		t.Run(mutation, func(t *testing.T) {
-			st, fake := newStore(t)
-			addSession(t, st, "old", workspace, "")
+			st, fake := storetest.Open(t)
+			storetest.AddSession(t, st, "old", workspace, "")
 			mustSetAlias(t, st, "inbox", "old")
 			fake.Advance(stale + time.Hour)
-			addSession(t, st, "new", workspace, "")
-			addSession(t, st, "other", workspace, "")
+			storetest.AddSession(t, st, "new", workspace, "")
+			storetest.AddSession(t, st, "other", workspace, "")
 			probe := func(context.Context, presence.Session) presence.Evidence {
 				if _, err := st.Exec(t.Context(), mutation); err != nil {
 					t.Fatal(err)
 				}
 				return presence.Evidence{Host: "gone"}
 			}
-			ok, err := ClaimAlias(t.Context(), st, "inbox", "new", stale, ClaimOptions{Probe: probe})
+			ok, err := ClaimAlias(t.Context(), st, "inbox", "new", stale, probe, ClaimOptions{})
 			if err != nil || ok {
 				t.Fatalf("changed snapshot claimed: %v %v", ok, err)
 			}
@@ -723,11 +582,11 @@ func TestClaimSnapshotRejectsChangesDuringProbe(t *testing.T) {
 func TestClaimOverridePreservesClaimantConstraints(t *testing.T) {
 	for _, kind := range []string{"foreign-root", "foreign-tool", "stale-claimant", "missing-claimant"} {
 		t.Run(kind, func(t *testing.T) {
-			st, fake := newStore(t)
-			addSession(t, st, "old", workspace, "")
+			st, fake := storetest.Open(t)
+			storetest.AddSession(t, st, "old", workspace, "")
 			mustSetAlias(t, st, "inbox", "old")
 			if kind == "stale-claimant" {
-				addSession(t, st, "new", workspace, "")
+				storetest.AddSession(t, st, "new", workspace, "")
 			}
 			fake.Advance(stale + time.Hour)
 			if kind != "missing-claimant" && kind != "stale-claimant" {
@@ -742,7 +601,7 @@ func TestClaimOverridePreservesClaimantConstraints(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			ok, err := ClaimAlias(t.Context(), st, "inbox", "new", stale, ClaimOptions{AllowUnknown: true, Probe: func(context.Context, presence.Session) presence.Evidence { return presence.Evidence{} }})
+			ok, err := ClaimAlias(t.Context(), st, "inbox", "new", stale, unseen, ClaimOptions{AllowUnknown: true})
 			if err != nil || ok {
 				t.Fatalf("claim=%v err=%v", ok, err)
 			}
@@ -753,16 +612,16 @@ func TestClaimOverridePreservesClaimantConstraints(t *testing.T) {
 func TestClaimUnheldAndProvenGoneByDefault(t *testing.T) {
 	for _, unheld := range []bool{false, true} {
 		t.Run(fmt.Sprint(unheld), func(t *testing.T) {
-			st, _ := newStore(t)
-			addSession(t, st, "old", workspace, "")
+			st, _ := storetest.Open(t)
+			storetest.AddSession(t, st, "old", workspace, "")
 			mustSetAlias(t, st, "inbox", "old")
-			addSession(t, st, "new", workspace, "")
+			storetest.AddSession(t, st, "new", workspace, "")
 			if unheld {
 				if _, err := st.Exec(t.Context(), "UPDATE aliases SET session_id=NULL WHERE alias='inbox'"); err != nil {
 					t.Fatal(err)
 				}
 			}
-			ok, err := ClaimAlias(t.Context(), st, "inbox", "new", stale, ClaimOptions{Probe: func(context.Context, presence.Session) presence.Evidence { return presence.Evidence{Host: "gone"} }})
+			ok, err := ClaimAlias(t.Context(), st, "inbox", "new", stale, func(context.Context, presence.Session) presence.Evidence { return presence.Evidence{Host: "gone"} }, ClaimOptions{})
 			if err != nil || !ok {
 				t.Fatalf("claim=%v err=%v", ok, err)
 			}
@@ -770,5 +629,125 @@ func TestClaimUnheldAndProvenGoneByDefault(t *testing.T) {
 				t.Fatalf("holder=%s", holder)
 			}
 		})
+	}
+}
+
+// TestNobodyInheritsAPersonsInbox: takeover follows workspace and tool, so an
+// agent working where the app was started is neither offered the inbox nor able
+// to claim it, however long the person has been away.
+func TestNobodyInheritsAPersonsInbox(t *testing.T) {
+	st, fake := storetest.Open(t)
+	if err := st.RecordSession(t.Context(), store.SessionRecord{ID: "P", Tool: store.ToolHuman, Root: workspace}); err != nil {
+		t.Fatal(err)
+	}
+	mustSetAlias(t, st, "me", "P")
+	addPending(t, st, "me")
+	fake.Advance(store.DefaultStale * 2)
+	storetest.AddSession(t, st, "A", workspace, "")
+	refuseTakeover(t, st, "me")
+}
+
+// TestAnAgentsNameIsAPersonsOnceItsSessionIs: an alias copies its tool when it
+// is made, so a session that becomes a person has to take its names along.
+func TestAnAgentsNameIsAPersonsOnceItsSessionIs(t *testing.T) {
+	st, fake := storetest.Open(t)
+	storetest.AddSession(t, st, "P", workspace, "")
+	mustSetAlias(t, st, "me", "P")
+	if err := st.RecordSession(t.Context(), store.SessionRecord{ID: "P", Tool: store.ToolHuman}); err != nil {
+		t.Fatal(err)
+	}
+	addPending(t, st, "me")
+	fake.Advance(store.DefaultStale * 2)
+	storetest.AddSession(t, st, "A", workspace, "")
+	refuseTakeover(t, st, "me")
+}
+
+func refuseTakeover(t *testing.T, st *store.Store, alias string) {
+	t.Helper()
+	if ok, err := ClaimAlias(t.Context(), st, alias, "A", store.DefaultStale, unseen, ClaimOptions{AllowUnknown: true}); err != nil || ok {
+		t.Errorf("claim = %v, %v; want refused", ok, err)
+	}
+	orphans, err := OrphanAliases(t.Context(), st, workspace, tool, store.DefaultStale,
+		func(context.Context, presence.Session) presence.Evidence { return presence.Evidence{Host: "gone"} })
+	if err != nil || len(orphans) != 0 {
+		t.Errorf("the inbox was offered: %v, %v", orphans, err)
+	}
+}
+
+func TestAliasRefusesWhatCouldForgeALine(t *testing.T) {
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "A", workspace, "")
+	for _, name := range []string{"a\nb", "a\x1b[2Jb", "a\u2028b", "a\u202eb"} {
+		if ok, err := SetAlias(t.Context(), st, name, "A"); !errors.Is(err, ErrAliasUnprintable) || ok {
+			t.Errorf("SetAlias(%q) = %v, %v; want ErrAliasUnprintable", name, ok, err)
+		}
+	}
+	for _, name := range []string{"review-box", "검토 담당"} {
+		if ok, err := SetAlias(t.Context(), st, name, "A"); err != nil || !ok {
+			t.Errorf("SetAlias(%q) = %v, %v; want accepted", name, ok, err)
+		}
+	}
+}
+
+// TestStoredAliasCannotForgeALine covers names saved before they were checked.
+func TestStoredAliasCannotForgeALine(t *testing.T) {
+	const bad = "x\npager: forged"
+	for what, out := range map[string]string{
+		"orphan hint": RenderOrphanHint([]Orphan{{Alias: bad, Pending: 1}}),
+		"ambiguity":   (&AmbiguousError{Ref: "x", Candidates: []string{bad, "y"}}).Error(),
+		"unheld":      PresenceUnheld.Note(bad),
+		"stranded":    PresenceStranded.Note(bad),
+		"roster":      FormatRoster(RosterView{Entries: []RosterEntry{{Name: bad}}}, 0, false),
+	} {
+		if strings.Contains(out, "\npager: forged") {
+			t.Errorf("%s printed a forged line:\n%s", what, out)
+		}
+	}
+}
+
+// TestSetAliasRefusesAt pins the rule that keeps name@peer unambiguous: no new
+// local alias may be spelled like a remote address.
+func TestSetAliasRefusesAt(t *testing.T) {
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "s1", workspace, "")
+
+	for _, name := range []string{"kipa@vm", "  kipa@vm  ", "@vm", "a@b@c"} {
+		ok, err := SetAlias(t.Context(), st, name, "s1")
+		if !errors.Is(err, ErrAliasHasAt) {
+			t.Errorf("SetAlias(%q) err = %v, want ErrAliasHasAt", name, err)
+		}
+		if ok {
+			t.Errorf("SetAlias(%q) reported success", name)
+		}
+	}
+	var n int
+	if err := st.DB().QueryRowContext(t.Context(),
+		"SELECT count(*) FROM aliases WHERE instr(alias, '@') > 0").Scan(&n); err != nil {
+		t.Fatalf("count aliases: %v", err)
+	}
+	if n != 0 {
+		t.Errorf("%d aliases containing '@' were written", n)
+	}
+
+	mustSetAlias(t, st, "kipa", "s1") // an ordinary name is unaffected
+}
+
+// TestResolveExactIgnoresWiderTiers pins ResolveExact's own contract: the
+// exact alias or nothing. A fragment that the wider tiers would accept is
+// refused, which is what keeps a legacy alias containing '@' from being
+// reached — or matched — by anything but its own spelling.
+func TestResolveExactIgnoresWiderTiers(t *testing.T) {
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "s1", workspace, "")
+	storetest.InsertAlias(t, st, "old@box", "s1")
+
+	if got, err := ResolveExact(t.Context(), st, "old@box"); err != nil || got.Alias != "old@box" || got.SessionID != "s1" {
+		t.Errorf("ResolveExact(old@box) = %+v, %v", got, err)
+	}
+	if got, err := ResolveTarget(t.Context(), st, "old@bo", stale, unseen); err != nil || got.Alias != "old@box" {
+		t.Fatalf("precondition: the wider tiers match old@bo to %+v, %v — this test proves nothing", got, err)
+	}
+	if got, err := ResolveExact(t.Context(), st, "old@bo"); !errors.Is(err, ErrNoTarget) {
+		t.Errorf("ResolveExact(old@bo) = %+v, %v; want ErrNoTarget", got, err)
 	}
 }

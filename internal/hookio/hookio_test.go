@@ -18,6 +18,7 @@ import (
 
 	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/store"
 	"github.com/iMUngHee/pager/internal/wake"
 )
@@ -47,7 +48,7 @@ func seedInbox(t *testing.T, st *store.Store, session, tool, alias string) {
 	}); err != nil {
 		t.Fatalf("record session: %v", err)
 	}
-	ok, err := deliver.SetAlias(t.Context(), st, alias, session)
+	ok, err := registry.SetAlias(t.Context(), st, alias, session)
 	if err != nil || !ok {
 		t.Fatalf("set alias: ok=%v err=%v", ok, err)
 	}
@@ -313,7 +314,7 @@ func seedSessionOnly(t *testing.T, st *store.Store, session, tool string) {
 
 func primaryAlias(t *testing.T, st *store.Store, session string) string {
 	t.Helper()
-	alias, err := deliver.PrimaryAlias(t.Context(), st, session)
+	alias, err := registry.PrimaryAlias(t.Context(), st, session)
 	if err != nil {
 		t.Fatalf("PrimaryAlias: %v", err)
 	}
@@ -429,7 +430,7 @@ func TestCrossToolDelivery(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record claude session: %v", err)
 	}
-	if ok, err := deliver.SetAlias(ctx, st, "claude-inbox", "claude-sess"); err != nil || !ok {
+	if ok, err := registry.SetAlias(ctx, st, "claude-inbox", "claude-sess"); err != nil || !ok {
 		t.Fatalf("alias: ok=%v err=%v", ok, err)
 	}
 
@@ -814,7 +815,7 @@ func TestPromptBecomesThePurpose(t *testing.T) {
 	run(t, EventUserPromptSubmit, claudePayload("s1", "roster에 purpose 컬럼\t추가해줘"))
 
 	if got, want := purposeOf(t, st, "s1"), "roster에 purpose 컬럼 추가해줘"; got != want {
-		t.Errorf("purpose = %q, want %q — folded by deliver.Purpose", got, want)
+		t.Errorf("purpose = %q, want %q — folded by registry.Purpose", got, want)
 	}
 }
 
@@ -846,7 +847,7 @@ func TestQuotedSentinelUpdatesPurposeAndEpoch(t *testing.T) {
 			seedSessionOnly(t, st, "s1", "claude")
 			run(t, EventUserPromptSubmit, claudePayload("s1", "previous task"))
 			run(t, EventUserPromptSubmit, claudePayload("s1", prompt))
-			if got := purposeOf(t, st, "s1"); got != deliver.Purpose(prompt) {
+			if got := purposeOf(t, st, "s1"); got != registry.Purpose(prompt) {
 				t.Fatalf("purpose=%q", got)
 			}
 			var epoch int
@@ -1114,11 +1115,11 @@ func TestASpentOrphanHintIsNotLookedUpAgain(t *testing.T) {
 	st := newEnv(t)
 	orphanWorkspace(t, st)
 	seedInbox(t, st, "fresh", "claude", "fresh-inbox")
-	if ok, err := deliver.TakeClaimHint(t.Context(), st, "fresh"); err != nil || !ok {
+	if ok, err := registry.TakeClaimHint(t.Context(), st, "fresh"); err != nil || !ok {
 		t.Fatalf("spend the hint: %v, %v", ok, err)
 	}
 
-	orphans, err := deliver.OrphanHint(t.Context(), st, "fresh", store.DefaultStale)
+	orphans, err := registry.OrphanHint(t.Context(), st, "fresh", store.DefaultStale)
 	if err != nil || len(orphans) != 0 {
 		t.Errorf("OrphanHint after it was spent = %v, %v; want none", orphans, err)
 	}

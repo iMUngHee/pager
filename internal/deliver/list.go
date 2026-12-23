@@ -3,14 +3,10 @@ package deliver
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
-	"text/tabwriter"
-	"time"
 
-	"github.com/iMUngHee/pager/internal/display"
-	"github.com/iMUngHee/pager/internal/presence"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/store"
 )
 
@@ -146,7 +142,7 @@ func List(ctx context.Context, st *store.Store, session string, f Filter, lim Li
 		       COALESCE(m.sender_session, ''),
 		       CASE WHEN m.src_peer IS NULL
 		            THEN COALESCE((SELECT alias FROM aliases WHERE session_id = m.sender_session
-		                            ` + primaryAliasOrder + ` LIMIT 1), '')
+		                            ` + registry.PrimaryAliasOrder + ` LIMIT 1), '')
 		            ELSE COALESCE((SELECT m.src_from || '@' || name FROM peers WHERE name = m.src_peer), '')
 		       END
 		  FROM messages m JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
@@ -161,7 +157,7 @@ func List(ctx context.Context, st *store.Store, session string, f Filter, lim Li
 	}
 	query += " ORDER BY m.id"
 
-	rows, err := st.DB().QueryContext(ctx, query, args...)
+	rows, err := st.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list messages: %w", err)
 	}
@@ -290,255 +286,4 @@ func MarkRead(ctx context.Context, st *store.Store, session string, ids []int64)
 		return nil
 	})
 	return marked, err
-}
-
-// SenderLabel is how a sender is shown to its recipient.
-//
-// An alias when it has one, its session id otherwise, and "human" only when
-// there is no session at all. Falling back to "human" for a session that simply
-// has no alias would be a lie the recipient acts on: --human is a meaningful
-// claim in this system, and an agent's message must never wear it.
-func SenderLabel(ctx context.Context, st *store.Store, session string) (string, error) {
-	if session == "" {
-		return "human", nil
-	}
-	alias, err := PrimaryAlias(ctx, st, session)
-	if err != nil {
-		return "", err
-	}
-	if alias != "" {
-		return alias, nil
-	}
-	return session, nil
-}
-
-// SenderTool is the host a sending session runs under ("claude" or "codex"),
-// or "" for a human sender or a session the store has never seen. The poke
-// names it because the receiving host frames every injected message as coming
-// from a peer of its own kind: Claude Code shows "another Claude session sent a
-// message" even when the sender is Codex.
-func SenderTool(ctx context.Context, st *store.Store, session string) (string, error) {
-	if session == "" {
-		return "", nil
-	}
-	var tool string
-	err := st.DB().QueryRowContext(ctx, "SELECT tool FROM sessions WHERE session_id = ?", session).Scan(&tool)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read sender tool: %w", err)
-	}
-	return tool, nil
-}
-
-// RosterEntry is one session as `pager who` shows it.
-type RosterEntry struct {
-	State     presence.State
-	SessionID string
-	// Name is what the session is addressed by: the name it is known by, or
-	// its session id when it has none yet. The fallback matches SenderLabel,
-	// so the roster never shows an address that would not work.
-	Name string
-	Tool string
-	Root string
-	// LastSeen is the last heartbeat, which is not liveness. It advances only
-	// when a hook runs, so it answers "have I heard from this session lately"
-	// and nothing more.
-	LastSeen int64
-	// HostPid and HostStart identify the recorded process, which may host
-	// multiple Codex threads. Missing identity is unknown, not gone.
-	HostPid   int
-	HostStart int64
-	// Purpose is the last thing a person asked this session to do, folded to
-	// one line by Purpose. It is empty for a session that has not been prompted
-	// since the column shipped, and for one whose only prompts were pokes.
-	//
-	// Root says where a session is and this says what it is on: two sessions in
-	// one repository are indistinguishable without it, which is the case that
-	// stops an agent from working out who owns the thing it just changed.
-	Purpose string
-}
-
-// RosterView includes the visible rows and a count of old unknown sessions.
-type RosterView struct {
-	Entries       []RosterEntry
-	HiddenUnknown int
-}
-
-type RosterOptions struct {
-	All   bool
-	Probe presence.Probe
-}
-
-// Roster separates recorded hook age from runtime evidence. All retains history;
-// otherwise old unknown rows are counted, never described as terminated.
-func Roster(ctx context.Context, st *store.Store, staleAfter time.Duration, options ...RosterOptions) (RosterView, error) {
-	var opts RosterOptions
-	if len(options) > 0 {
-		opts = options[0]
-	}
-	if opts.Probe == nil {
-		opts.Probe = presence.NewProbe()
-	}
-	rows, err := st.DB().QueryContext(ctx, `
-  SELECT s.session_id,
-         COALESCE((SELECT a.alias FROM aliases a WHERE a.session_id = s.session_id
-                    `+primaryAliasOrder+` LIMIT 1), s.session_id),
-         s.tool, s.root, s.heartbeat_at,
-         COALESCE(s.host_pid, 0), COALESCE(s.host_start, 0),
-         COALESCE(s.purpose, '')
-    FROM sessions s
-   ORDER BY s.heartbeat_at DESC, s.session_id`)
-	if err != nil {
-		return RosterView{}, fmt.Errorf("list sessions: %w", err)
-	}
-	var entries []RosterEntry
-	for rows.Next() {
-		var e RosterEntry
-		if err := rows.Scan(&e.SessionID, &e.Name, &e.Tool, &e.Root, &e.LastSeen, &e.HostPid, &e.HostStart, &e.Purpose); err != nil {
-			rows.Close()
-			return RosterView{}, fmt.Errorf("list sessions: %w", err)
-		}
-		entries = append(entries, e)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return RosterView{}, err
-	}
-	var view RosterView
-	for _, e := range entries {
-		session := presence.Session{ID: e.SessionID, Tool: e.Tool, Heartbeat: e.LastSeen, HostPID: e.HostPid, HostStart: e.HostStart}
-		e.State = presence.Classify(session, opts.Probe(ctx, session), st.Now(), staleAfter)
-		if opts.All || e.State.Visible() {
-			view.Entries = append(view.Entries, e)
-		} else if !e.State.Gone {
-			view.HiddenUnknown++
-		}
-	}
-	return view, nil
-}
-
-// FormatRoster is shared by CLI and MCP. Existing HOST/LAST positions are kept;
-// THREAD describes the observed Codex thread, independently of its host process.
-func FormatRoster(view RosterView, now int64, withPurpose bool) string {
-	var sb strings.Builder
-	if len(view.Entries) == 0 {
-		sb.WriteString("no recent or confirmed available sessions\n")
-	} else {
-		tw := tabwriter.NewWriter(&sb, 0, 0, 2, ' ', 0)
-		header := "NAME\tTOOL\tROOT\tHOST\tLAST\tTHREAD"
-		if withPurpose {
-			header += "\tPURPOSE"
-		}
-		fmt.Fprintln(tw, header)
-		for _, e := range view.Entries {
-			row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s", display.Line(e.Name), e.Tool, e.Root, e.State.Host, display.Ago(now, e.LastSeen), e.State.Thread)
-			if withPurpose {
-				row += "\t" + e.Purpose
-			}
-			fmt.Fprintln(tw, row)
-		}
-		tw.Flush()
-	}
-	if view.HiddenUnknown > 0 {
-		fmt.Fprintf(&sb, "%d older session(s) have unknown presence; use pager who --all or an exact alias. Old hooks do not prove termination.\n", view.HiddenUnknown)
-	}
-	return sb.String()
-}
-
-// HostState names what a liveness probe found, in the one word the HOST column
-// prints.
-//
-// It takes the probe's answer rather than making the call itself so that every
-// branch is reachable from a test: "live" needs a process that really is running
-// under the exact start token recorded for it, which a unit test cannot conjure
-// but a caller can hand over.
-//
-// It reports; it does not filter. Whether to hide an inbox nobody is behind is
-// a policy of whatever is displaying this — a notification drops it, an audit
-// wants exactly those — and answering the question is all pager can do that its
-// callers cannot.
-//
-// "unknown" is a third answer, not a soft "gone". It covers a session with no
-// recorded host process at all, which happens when detection failed at attach
-// time or when the alias has outlived its session; nothing has been learned
-// about that mail, so calling it abandoned would tell a caller to hide a live
-// notification.
-//
-// Note what this deliberately does not use: heartbeat_at. It only advances when
-// a hook runs, and hooks run at turn boundaries, so a session in the middle of a
-// long turn looks stale while it is working fine — measured at 7 minutes stale
-// on a live session. RosterEntry.LastSeen is that heartbeat and answers the
-// other question, "have I heard from this session lately".
-//
-// This switch used to live in cmd/pager, with a note that it would move here as
-// soon as a second consumer appeared and that an MCP tool asking the same thing
-// would be it. That happened: `pager inbox` and FormatRoster — which msg_roster
-// renders through — now both name their column from here.
-func HostState(alive, known bool) string {
-	switch {
-	case !known:
-		return "unknown"
-	case alive:
-		return "live"
-	default:
-		return "gone"
-	}
-}
-
-// primaryAliasOrder ranks the names a session holds: the most recently set one
-// is the one it is known by.
-//
-// That rule is what lets an automatic name be a plain alias row. A session is
-// named when it first runs a hook, and any name a person sets afterwards is
-// newer, so it wins without the schema having to record which name was chosen
-// by whom. SetAlias and ClaimAlias therefore guarantee a strictly increasing
-// timestamp rather than merely writing the clock — see their statements.
-const primaryAliasOrder = "ORDER BY updated_at DESC, alias"
-
-// PrimaryAlias returns the alias a session is best known by, or "" when it has
-// none.
-func PrimaryAlias(ctx context.Context, st *store.Store, session string) (string, error) {
-	var alias string
-	err := st.DB().QueryRowContext(ctx,
-		"SELECT alias FROM aliases WHERE session_id = ? "+primaryAliasOrder+" LIMIT 1", session).Scan(&alias)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read primary alias: %w", err)
-	}
-	return alias, nil
-}
-
-// LiveNames lists the names a sender on another store could have meant: for
-// each session that ran a hook at or after since, the one name it is best known
-// by, in name order and at most limit of them. A session holding an automatic
-// name and a chosen one is offered once. Legacy names holding '@' are left
-// out — quoted in a bounce, one would read as an address on another store.
-func LiveNames(ctx context.Context, c *sql.Conn, since int64, limit int) ([]string, error) {
-	rows, err := c.QueryContext(ctx, `
-		SELECT name FROM (
-		  SELECT (SELECT a.alias FROM aliases a
-		           WHERE a.session_id = s.session_id AND instr(a.alias, '@') = 0
-		           `+primaryAliasOrder+` LIMIT 1) AS name
-		    FROM sessions s
-		   WHERE s.heartbeat_at >= ?)
-		 WHERE name IS NOT NULL
-		 ORDER BY name LIMIT ?`, since, limit)
-	if err != nil {
-		return nil, fmt.Errorf("list live names: %w", err)
-	}
-	defer rows.Close()
-	var names []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			return nil, err
-		}
-		names = append(names, n)
-	}
-	return names, rows.Err()
 }

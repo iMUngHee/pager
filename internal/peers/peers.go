@@ -1,4 +1,13 @@
-package deliver
+// Package peers owns the other stores this one relays mail with: their
+// registration, the link each one's outbound mail is numbered on, and what has
+// been observed of them.
+//
+// pager itself never reaches a peer: something outside it — the transport —
+// carries `pager relay out` from one store into `pager relay in` on the other.
+// What is kept here is only the name a sender writes after '@', the id of the
+// store that name was enrolled against, and the allocator of the current
+// outbound link.
+package peers
 
 import (
 	"context"
@@ -13,24 +22,18 @@ import (
 	"github.com/iMUngHee/pager/internal/store"
 )
 
-// A peer is another store this one relays mail with. pager itself never
-// reaches a peer: something outside it — the transport — carries `pager relay
-// out` from one store into `pager relay in` on the other. What the core keeps
-// is only the name a sender writes after '@', the id of the store that name
-// was enrolled against, and the allocator of the current outbound link.
-
 var (
-	// ErrUnknownPeer reports a peer name that is not registered here.
-	ErrUnknownPeer = errors.New("unknown peer")
-	// ErrPeerHasPendingMail refuses to forget a peer that still has mail
+	// ErrUnknown reports a peer name that is not registered here.
+	ErrUnknown = errors.New("unknown peer")
+	// ErrPendingMail refuses to forget a peer that still has mail
 	// waiting to leave for it: removing it would strand those rows with no way
 	// to export or acknowledge them.
-	ErrPeerHasPendingMail = errors.New("peer still has mail waiting to leave")
+	ErrPendingMail = errors.New("peer still has mail waiting to leave")
 )
 
-// maxPeerName bounds a peer name. The transport puts it on a command line, so
+// MaxName bounds a peer name. The transport puts it on a command line, so
 // it is kept short and to a character set no shell treats specially.
-const maxPeerName = 32
+const MaxName = 32
 
 // Peer is one registered store.
 type Peer struct {
@@ -43,12 +46,12 @@ type Peer struct {
 	Pending int
 }
 
-// NormalizePeerName lower-cases a peer name and checks it is 1–32 characters
+// NormalizeName lower-cases a peer name and checks it is 1–32 characters
 // of [a-z0-9-].
-func NormalizePeerName(name string) (string, error) {
+func NormalizeName(name string) (string, error) {
 	n := strings.ToLower(strings.TrimSpace(name))
-	if n == "" || len(n) > maxPeerName {
-		return "", fmt.Errorf("peer name %q must be 1-%d characters", name, maxPeerName)
+	if n == "" || len(n) > MaxName {
+		return "", fmt.Errorf("peer name %q must be 1-%d characters", name, MaxName)
 	}
 	for i, r := range n {
 		alnum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
@@ -81,7 +84,37 @@ func newLinkID() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// AddPeer registers a store under name.
+// Lookup returns the peer registered under a normalized name, or ErrUnknown. It
+// leaves Pending unset, which only List counts.
+func Lookup(ctx context.Context, q store.Querier, name string) (Peer, error) {
+	p := Peer{Name: name}
+	err := q.QueryRowContext(ctx,
+		"SELECT store_id, link_id, out_seq, added_at FROM peers WHERE name = ?", name).Scan(&p.StoreID, &p.LinkID, &p.OutSeq, &p.AddedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Peer{}, fmt.Errorf("%w %q", ErrUnknown, name)
+	}
+	if err != nil {
+		return Peer{}, fmt.Errorf("read peer %q: %w", name, err)
+	}
+	return p, nil
+}
+
+// NextSeq takes the next number of the peer's current link, on the write
+// transaction that stores the message it numbers, so a refusal afterwards gives
+// the number back. A peer removed since the address was parsed is ErrUnknown.
+func NextSeq(ctx context.Context, c *sql.Conn, name string) (link string, seq int64, err error) {
+	err = c.QueryRowContext(ctx,
+		"UPDATE peers SET out_seq = out_seq + 1 WHERE name = ? RETURNING link_id, out_seq", name).Scan(&link, &seq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, fmt.Errorf("%w %q", ErrUnknown, name)
+	}
+	if err != nil {
+		return "", 0, fmt.Errorf("allocate relay sequence: %w", err)
+	}
+	return link, seq, nil
+}
+
+// Add registers a store under name.
 //
 // storeID is the other store's own id (`pager relay id` there). Enrolling it
 // explicitly, rather than trusting whichever store first answers, is what
@@ -91,8 +124,8 @@ func newLinkID() (string, error) {
 // A name that an existing alias already ends with as "@name" is refused: an
 // address resolves an exact local alias before it looks for a peer, so such an
 // alias would silently shadow the peer.
-func AddPeer(ctx context.Context, st *store.Store, name, storeID string) (Peer, error) {
-	name, err := NormalizePeerName(name)
+func Add(ctx context.Context, st *store.Store, name, storeID string) (Peer, error) {
+	name, err := NormalizeName(name)
 	if err != nil {
 		return Peer{}, err
 	}
@@ -107,7 +140,7 @@ func AddPeer(ctx context.Context, st *store.Store, name, storeID string) (Peer, 
 
 	p := Peer{Name: name, StoreID: storeID, LinkID: link, AddedAt: st.Now()}
 	err = st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
-		own, err := store.IDOn(ctx, c)
+		own, err := store.ID(ctx, c)
 		if err != nil {
 			return err
 		}
@@ -162,9 +195,9 @@ func AddPeer(ctx context.Context, st *store.Store, name, storeID string) (Peer, 
 	return p, nil
 }
 
-// ListPeers returns every registered peer, by name.
-func ListPeers(ctx context.Context, st *store.Store) ([]Peer, error) {
-	rows, err := st.DB().QueryContext(ctx, `
+// List returns every registered peer, by name.
+func List(ctx context.Context, st *store.Store) ([]Peer, error) {
+	rows, err := st.QueryContext(ctx, `
 		SELECT p.name, p.store_id, p.link_id, p.out_seq, p.added_at,
 		       (SELECT count(*) FROM messages m WHERE m.dst_peer = p.name AND m.relayed_at IS NULL)
 		  FROM peers p
@@ -185,41 +218,43 @@ func ListPeers(ctx context.Context, st *store.Store) ([]Peer, error) {
 	return out, rows.Err()
 }
 
-// RemovePeer forgets a peer that has nothing waiting to leave for it.
+// Remove forgets a peer that has nothing waiting to leave for it.
 //
 // The pending check and the delete share one write transaction, so a send
 // that commits first makes this refuse, and one that commits after finds no
 // peer row and fails itself. Inbound link state is kept: if the same store is
 // enrolled again, its links continue from where they were instead of being
 // replayed or refused.
-func RemovePeer(ctx context.Context, st *store.Store, name string) error {
-	name, err := NormalizePeerName(name)
+func Remove(ctx context.Context, st *store.Store, name string) error {
+	name, err := NormalizeName(name)
 	if err != nil {
 		return err
 	}
-	return st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
-		var exists, pending int
-		if err := c.QueryRowContext(ctx, `
-			SELECT (SELECT count(*) FROM peers WHERE name = ?1),
-			       (SELECT count(*) FROM messages WHERE dst_peer = ?1 AND relayed_at IS NULL)`,
-			name).Scan(&exists, &pending); err != nil {
-			return fmt.Errorf("read peer %q: %w", name, err)
-		}
-		if exists == 0 {
-			return fmt.Errorf("%w %q", ErrUnknownPeer, name)
-		}
-		if pending > 0 {
-			return fmt.Errorf("%w: %d message(s) to %q have no final result; "+
-				"relay them first, or remove with --force to cancel them", ErrPeerHasPendingMail, pending, name)
-		}
-		if _, err := c.ExecContext(ctx, "DELETE FROM peers WHERE name = ?", name); err != nil {
-			return fmt.Errorf("remove peer %q: %w", name, err)
-		}
-		return nil
-	})
+	return st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error { return Drop(ctx, c, name) })
 }
 
-// RebindPeer points an existing peer at a different store id, or re-pairs it
+// Drop is Remove on the caller's write transaction, for a caller that closes
+// the pending mail in the same one. name is already normalized.
+func Drop(ctx context.Context, c *sql.Conn, name string) error {
+	if _, err := Lookup(ctx, c, name); err != nil {
+		return err
+	}
+	var pending int
+	if err := c.QueryRowContext(ctx,
+		"SELECT count(*) FROM messages WHERE dst_peer = ? AND relayed_at IS NULL", name).Scan(&pending); err != nil {
+		return fmt.Errorf("read pending mail: %w", err)
+	}
+	if pending > 0 {
+		return fmt.Errorf("%w: %d message(s) to %q have no final result; "+
+			"relay them first, or remove with --force to cancel them", ErrPendingMail, pending, name)
+	}
+	if _, err := c.ExecContext(ctx, "DELETE FROM peers WHERE name = ?", name); err != nil {
+		return fmt.Errorf("remove peer %q: %w", name, err)
+	}
+	return nil
+}
+
+// Rebind points an existing peer at a different store id, or re-pairs it
 // with the same one, and starts a new link.
 //
 // Mail still waiting for the peer moves to the new link, renumbered from 1 in
@@ -228,8 +263,8 @@ func RemovePeer(ctx context.Context, st *store.Store, name string) error {
 // the old link matches no row and changes nothing. What a transport already
 // carried to the old store cannot be recalled: if that store is still alive,
 // it may receive those messages too.
-func RebindPeer(ctx context.Context, st *store.Store, name, storeID string) (Peer, error) {
-	name, err := NormalizePeerName(name)
+func Rebind(ctx context.Context, st *store.Store, name, storeID string) (Peer, error) {
+	name, err := NormalizeName(name)
 	if err != nil {
 		return Peer{}, err
 	}
@@ -243,18 +278,16 @@ func RebindPeer(ctx context.Context, st *store.Store, name, storeID string) (Pee
 	}
 	var p Peer
 	err = st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
-		own, err := store.IDOn(ctx, c)
+		own, err := store.ID(ctx, c)
 		if err != nil {
 			return err
 		}
 		if storeID == own {
 			return errors.New("that is this store's own id; a peer is another store")
 		}
-		if err := c.QueryRowContext(ctx,
-			"SELECT added_at FROM peers WHERE name = ?", name).Scan(&p.AddedAt); errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("%w %q", ErrUnknownPeer, name)
-		} else if err != nil {
-			return fmt.Errorf("read peer %q: %w", name, err)
+		before, err := Lookup(ctx, c, name)
+		if err != nil {
+			return err
 		}
 		n, err := moveToLink(ctx, c, name, link)
 		if err != nil {
@@ -265,7 +298,7 @@ func RebindPeer(ctx context.Context, st *store.Store, name, storeID string) (Pee
 			storeID, link, n, name); err != nil {
 			return fmt.Errorf("rebind peer %q: %w", name, err)
 		}
-		p = Peer{Name: name, StoreID: storeID, LinkID: link, OutSeq: n, AddedAt: p.AddedAt, Pending: int(n)}
+		p = Peer{Name: name, StoreID: storeID, LinkID: link, OutSeq: n, AddedAt: before.AddedAt, Pending: int(n)}
 		return nil
 	})
 	if err != nil {
@@ -317,7 +350,7 @@ func RelinkAll(ctx context.Context, c *sql.Conn) (string, error) {
 	}
 	if pending > 0 {
 		return "", fmt.Errorf("%w: %d message(s) to peers have no final result; "+
-			"relay them first, or use --force to cancel them", ErrPeerHasPendingMail, pending)
+			"relay them first, or use --force to cancel them", ErrPendingMail, pending)
 	}
 	id, err := newLinkID() // a store id has the same shape and source
 	if err != nil {
@@ -387,8 +420,8 @@ func moveToLink(ctx context.Context, c *sql.Conn, peer, link string) (int64, err
 	return int64(len(ids)), nil
 }
 
-// PeerSeen is a peer as the roster footer shows it.
-type PeerSeen struct {
+// Seen is a peer as the roster footer shows it.
+type Seen struct {
 	Name string
 	// LastRelay is when this store last observed the link working — the later
 	// of its last applied result and its last import — or 0 when it never has
@@ -396,12 +429,12 @@ type PeerSeen struct {
 	LastRelay int64
 }
 
-// PeersSeen lists the registered peers with what this store has observed of
+// Observed lists the registered peers with what this store has observed of
 // each. It is derived from the rows alone, so nothing — least of all relay
 // out, which must stay a pure read — writes state for it. A cancellation is a
 // local act and is not an observation of the peer, so it does not count.
-func PeersSeen(ctx context.Context, st *store.Store) ([]PeerSeen, error) {
-	rows, err := st.DB().QueryContext(ctx, `
+func Observed(ctx context.Context, st *store.Store) ([]Seen, error) {
+	rows, err := st.QueryContext(ctx, `
 		SELECT p.name,
 		       max(COALESCE((SELECT max(m.relayed_at) FROM messages m
 		                      WHERE m.dst_peer = p.name
@@ -413,9 +446,9 @@ func PeersSeen(ctx context.Context, st *store.Store) ([]PeerSeen, error) {
 		return nil, fmt.Errorf("read peer activity: %w", err)
 	}
 	defer rows.Close()
-	var out []PeerSeen
+	var out []Seen
 	for rows.Next() {
-		var p PeerSeen
+		var p Seen
 		if err := rows.Scan(&p.Name, &p.LastRelay); err != nil {
 			return nil, fmt.Errorf("read peer activity: %w", err)
 		}
@@ -424,11 +457,11 @@ func PeersSeen(ctx context.Context, st *store.Store) ([]PeerSeen, error) {
 	return out, rows.Err()
 }
 
-// FormatPeerFooter is the line `pager who` and msg_roster add when peers are
+// FormatFooter is the line `pager who` and msg_roster add when peers are
 // registered, or "" when there are none — so a store that never relays shows
 // exactly what it always did. The roster does not list sessions in other
 // stores; this says where they are and how their names are learned.
-func FormatPeerFooter(peers []PeerSeen, now int64) string {
+func FormatFooter(peers []Seen, now int64) string {
 	if len(peers) == 0 {
 		return ""
 	}

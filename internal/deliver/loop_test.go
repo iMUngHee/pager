@@ -14,6 +14,7 @@ import (
 
 	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/store"
+	"github.com/iMUngHee/pager/internal/store/storetest"
 )
 
 // JSON keeps these regressions runnable against the old request shape: old
@@ -44,7 +45,7 @@ func loopPause(sent Sent) string {
 }
 
 func TestLoopNormalWorkExceedsFormerHopAndHourlyCaps(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	twoSessions(t, st)
 	for i := 0; i < 45; i++ {
 		sender, target, receiver := "A", "inboxB", "B"
@@ -60,7 +61,7 @@ func TestLoopNormalWorkExceedsFormerHopAndHourlyCaps(t *testing.T) {
 }
 
 func TestLoopUnknownSignalsAndUncausedSendsRemainAllowed(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	twoSessions(t, st)
 	for i := 0; i < 45; i++ {
 		s := loopSend(t, st, "A", "inboxB", "same wrapper message", nil)
@@ -80,7 +81,7 @@ type pausedLoop struct {
 func makePausedLoop(t *testing.T) pausedLoop {
 	t.Helper()
 	t.Setenv("PAGER_LOOP_IDLE", "2s")
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	twoSessions(t, st)
 	for i := 0; i < 16; i++ {
 		sender, alias, receiver, body := "A", "inboxB", "B", "please continue"
@@ -158,7 +159,7 @@ func TestLoopPauseReasonReachesHookAndArchive(t *testing.T) {
 }
 
 func TestLoopEventRetriesAreAtomicAndConflictsAreExplicit(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	twoSessions(t, st)
 	var wg sync.WaitGroup
 	ids := make(chan int64, 12)
@@ -213,7 +214,7 @@ func TestLoopInvalidDurationDoesNotBecomeAnImmediatePause(t *testing.T) {
 
 func TestLoopSameBodyWithChangingArtifactCheckpointDoesNotPause(t *testing.T) {
 	t.Setenv("PAGER_LOOP_IDLE", "2s")
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	twoSessions(t, st)
 	path := filepath.Join(t.TempDir(), "actual-plan.txt")
 	for i := 0; i < 20; i++ {

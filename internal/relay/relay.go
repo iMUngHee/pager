@@ -29,6 +29,8 @@ import (
 
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/display"
+	"github.com/iMUngHee/pager/internal/peers"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/store"
 	"github.com/iMUngHee/pager/internal/wake"
 )
@@ -136,44 +138,14 @@ func exitf(code int, format string, args ...any) error {
 	return &ExitError{Code: code, Err: fmt.Errorf(format, args...)}
 }
 
-// peerRow is the registration a relay command runs against.
-type peerRow struct {
-	name, storeID, linkID string
-}
-
-func readPeer(ctx context.Context, c *sql.Conn, name string) (peerRow, error) {
-	p := peerRow{name: name}
-	err := c.QueryRowContext(ctx,
-		"SELECT store_id, link_id FROM peers WHERE name = ?", name).Scan(&p.storeID, &p.linkID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return peerRow{}, exitf(2, "%w %q (pager peer ls)", deliver.ErrUnknownPeer, name)
+// readPeer is the registration a relay command runs against. An unknown peer
+// needs a person, so it carries that exit status.
+func readPeer(ctx context.Context, q store.Querier, name string) (peers.Peer, error) {
+	p, err := peers.Lookup(ctx, q, name)
+	if errors.Is(err, peers.ErrUnknown) {
+		return peers.Peer{}, exitf(2, "%w (pager peer ls)", err)
 	}
-	if err != nil {
-		return peerRow{}, fmt.Errorf("read peer %q: %w", name, err)
-	}
-	return p, nil
-}
-
-// heldAlias is the name a session is best known by, read on c — the same
-// ordering as deliver.PrimaryAlias, inside the caller's transaction.
-func heldAlias(ctx context.Context, c *sql.Conn, session string) (string, error) {
-	var alias string
-	err := c.QueryRowContext(ctx,
-		"SELECT alias FROM aliases WHERE session_id = ? ORDER BY updated_at DESC, alias LIMIT 1",
-		session).Scan(&alias)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return alias, err
-}
-
-func sessionTool(ctx context.Context, c *sql.Conn, session string) (string, error) {
-	var tool string
-	err := c.QueryRowContext(ctx, "SELECT tool FROM sessions WHERE session_id = ?", session).Scan(&tool)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return tool, err
+	return p, err
 }
 
 // Out writes the records waiting to leave for peer, in sequence order.
@@ -184,7 +156,7 @@ func sessionTool(ctx context.Context, c *sql.Conn, session string) (string, erro
 // written out after it ends, so a concurrent rebind or new-id is seen entirely
 // before or entirely after, and no output happens under the write lock.
 func Out(ctx context.Context, st *store.Store, peer string, limit int, w io.Writer) error {
-	name, err := deliver.NormalizePeerName(peer)
+	name, err := peers.NormalizeName(peer)
 	if err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
@@ -199,7 +171,7 @@ func Out(ctx context.Context, st *store.Store, peer string, limit int, w io.Writ
 		if err != nil {
 			return err
 		}
-		own, err := store.IDOn(ctx, c)
+		own, err := store.ID(ctx, c)
 		if err != nil {
 			return err
 		}
@@ -237,7 +209,7 @@ func Out(ctx context.Context, st *store.Store, peer string, limit int, w io.Writ
 			if r.rec.Activity == "unknown" {
 				r.rec.Activity = ""
 			}
-			r.rec.Link.Store, r.rec.Origin.Store, r.rec.DstStore = own, own, p.storeID
+			r.rec.Link.Store, r.rec.Origin.Store, r.rec.DstStore = own, own, p.StoreID
 			r.rec.To = strings.TrimSuffix(alias, "@"+name)
 			r.rec.SentAt = time.UnixMilli(created).UTC().Format(relayTime)
 			pending = append(pending, r)
@@ -252,7 +224,7 @@ func Out(ctx context.Context, st *store.Store, peer string, limit int, w io.Writ
 		// no session has no reply address at all.
 		for _, r := range pending {
 			if r.sender != "" {
-				from, err := heldAlias(ctx, c, r.sender)
+				from, err := registry.PrimaryAlias(ctx, c, r.sender)
 				if err != nil {
 					return fmt.Errorf("read sender alias: %w", err)
 				}
@@ -264,7 +236,7 @@ func Out(ctx context.Context, st *store.Store, peer string, limit int, w io.Writ
 				if len(from) <= maxFrom {
 					r.rec.From = &from
 				}
-				tool, err := sessionTool(ctx, c, r.sender)
+				tool, err := registry.ToolOf(ctx, c, r.sender)
 				if err != nil {
 					return fmt.Errorf("read sender tool: %w", err)
 				}
@@ -317,7 +289,7 @@ func pokeAll(ctx context.Context, rs []recipient, diag io.Writer) {
 // the write lock; the recipients are poked once, after the last commit,
 // whichever way the run ends.
 func In(ctx context.Context, st *store.Store, peer string, in io.Reader, out, diag io.Writer) error {
-	name, err := deliver.NormalizePeerName(peer)
+	name, err := peers.NormalizeName(peer)
 	if err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
@@ -325,16 +297,16 @@ func In(ctx context.Context, st *store.Store, peer string, in io.Reader, out, di
 	// Answered before reading anything, so a transport pointed at the wrong
 	// peer name learns it even from an empty stream, and every refusal below
 	// can say which store is answering.
-	own, err := st.ID(ctx)
+	own, err := store.ID(ctx, st)
 	if err != nil {
 		return &ExitError{Code: 1, Err: err}
 	}
-	var known int
-	if err := st.DB().QueryRowContext(ctx, "SELECT count(*) FROM peers WHERE name = ?", name).Scan(&known); err != nil {
-		return &ExitError{Code: 1, Err: fmt.Errorf("read peer %q: %w", name, err)}
-	}
-	if known == 0 {
-		return exitf(2, "%w %q (pager peer ls)", deliver.ErrUnknownPeer, name)
+	if _, err := readPeer(ctx, st, name); err != nil {
+		var ee *ExitError
+		if errors.As(err, &ee) {
+			return err
+		}
+		return &ExitError{Code: 1, Err: err}
 	}
 
 	var woken []recipient
@@ -403,7 +375,7 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 	var stop bool
 	err := st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
 		to, stop = recipient{}, false
-		own, err := store.IDOn(ctx, c)
+		own, err := store.ID(ctx, c)
 		if err != nil {
 			return err
 		}
@@ -433,8 +405,8 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 		// on the sender, its link store is the id to rebind to.
 		case rec.DstStore != own:
 			return answer(StatusRefused, "wrong store: the record is for store "+cleanReason(rec.DstStore)+", and this is "+own)
-		case rec.Link.Store != p.storeID:
-			return answer(StatusRefused, "wrong store: the record comes from store "+cleanReason(rec.Link.Store)+", but peer "+peer+" is enrolled as "+p.storeID)
+		case rec.Link.Store != p.StoreID:
+			return answer(StatusRefused, "wrong store: the record comes from store "+cleanReason(rec.Link.Store)+", but peer "+peer+" is enrolled as "+p.StoreID)
 		case rec.Link.ID == "" || rec.Link.Seq < 1:
 			return answer(StatusRefused, "malformed link")
 		}
@@ -539,7 +511,7 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 			target = ""
 		}
 		if target == "" {
-			names, err := deliver.LiveNames(ctx, c, now-store.DefaultStale.Milliseconds(), maxLiveNames)
+			names, err := registry.LiveNames(ctx, c, now-store.DefaultStale.Milliseconds(), maxLiveNames)
 			if err != nil {
 				return err
 			}
@@ -557,23 +529,17 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 		if rec.V == 1 && (rec.Hop > 3 || rec.Metadata.IsPagerMetadata()) {
 			return reject("extended event metadata or hop depth requires protocol v2")
 		}
-		var eventID any
-		if meta.EventID != "" {
-			eventID = meta.EventID
-		}
 		label := display.Label(rec.Label)
-		if _, err := c.ExecContext(ctx, `
-			INSERT INTO messages(alias, sender_session, sender_label, body, hop, origin, cause_id, created_at,
-			                     src_peer, src_store, src_id, src_from,task,event_kind,activity,progress,event_id,recipient_session)
-			VALUES (?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			target, label, rec.Body, rec.Hop, deliver.OriginHuman, now,
-			peer, rec.Origin.Store, rec.Origin.ID, normalizeFrom(rec.From), meta.Task, meta.Kind, meta.Activity, meta.Progress, eventID, holder); err != nil {
-			return fmt.Errorf("import message: %w", err)
+		if err := deliver.Import(ctx, c, now, deliver.Imported{
+			Metadata: meta, Alias: target, Recipient: holder, Label: label, Body: rec.Body, Hop: rec.Hop,
+			Peer: peer, OriginStore: rec.Origin.Store, OriginID: rec.Origin.ID, From: normalizeFrom(rec.From),
+		}); err != nil {
+			return err
 		}
 		if err := advance(); err != nil {
 			return err
 		}
-		holderTool, err := sessionTool(ctx, c, holder)
+		holderTool, err := registry.ToolOf(ctx, c, holder)
 		if err != nil {
 			return fmt.Errorf("read recipient tool: %w", err)
 		}
@@ -594,17 +560,17 @@ func cleanReason(reason string) string { return display.Clip(reason, 300) }
 // of UTF-8 with no whitespace, control character or '@'. Anything else is
 // dropped rather than rejected — the message is still worth delivering, it
 // just cannot be answered by name.
-func normalizeFrom(from *string) any {
+func normalizeFrom(from *string) string {
 	if from == nil {
-		return nil
+		return ""
 	}
 	f := *from
 	if f == "" || len(f) > maxFrom || !utf8.ValidString(f) || strings.Contains(f, "@") {
-		return nil
+		return ""
 	}
 	for _, r := range f {
 		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.In(r, unicode.Cf) {
-			return nil
+			return ""
 		}
 	}
 	return f
@@ -633,7 +599,7 @@ func normalizeTool(tool string) string {
 // link that has since been renumbered, or a result applied twice, changes
 // nothing.
 func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag io.Writer) error {
-	name, err := deliver.NormalizePeerName(peer)
+	name, err := peers.NormalizeName(peer)
 	if err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
@@ -674,7 +640,7 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 		if err != nil {
 			return err
 		}
-		own, err := store.IDOn(ctx, c)
+		own, err := store.ID(ctx, c)
 		if err != nil {
 			return err
 		}
@@ -684,8 +650,8 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 				return exitf(2, "refused: not a result line (kind %q)", r.Kind)
 			case r.V < 1 || r.V > Version:
 				return exitf(2, "refused: unsupported result version %d", r.V)
-			case r.Store != p.storeID:
-				return exitf(2, "refused: results come from store %s, but %s is enrolled as %s", cleanReason(r.Store), name, p.storeID)
+			case r.Store != p.StoreID:
+				return exitf(2, "refused: results come from store %s, but %s is enrolled as %s", cleanReason(r.Store), name, p.StoreID)
 			}
 		}
 
@@ -745,109 +711,80 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 	return nil
 }
 
-// bounce tells the sender of outbound message id what became of it, on c.
-//
-// The recipient is a name the sending session holds as this transaction
-// commits. A send with no session, or a session that holds no name any more,
-// gets no bounce — the outcome stays on the row, in its relay_result, which
-// export shows. Like any local mail, the bounce follows its alias: if that
-// name passes to another session before it is delivered, the new holder reads
-// it.
-//
-// It is caused by the message it reports on and carries that message's hop,
-// so it can never be used to restart a chain: a reply to a bounce sits one
-// deeper than the message that bounced.
+// bounce writes the bounce for outbound message id on c and returns who to
+// poke for it once the transaction commits.
 func bounce(ctx context.Context, c *sql.Conn, now, id int64, what string) (recipient, error) {
-	var session, alias string
-	var hop int
-	if err := c.QueryRowContext(ctx,
-		"SELECT COALESCE(sender_session, ''), alias, hop FROM messages WHERE id = ?", id).Scan(&session, &alias, &hop); err != nil {
-		return recipient{}, fmt.Errorf("read bounced message: %w", err)
-	}
-	if session == "" {
-		return recipient{}, nil
-	}
-	holder, err := heldAlias(ctx, c, session)
+	b, err := deliver.Bounce(ctx, c, now, id, what)
+	return recipient{session: b.Session, alias: b.Alias, label: deliver.BounceLabel}, err
+}
+
+// cancelPending closes mail that has no final result and tells each sender it
+// may still arrive, because a transport may already have carried it. It covers
+// one peer, or every peer when peer is "". The rows are kept, to age out like
+// any other, and are never sent again.
+func cancelPending(ctx context.Context, c *sql.Conn, now int64, peer, result string, what func(peer string) string) (cancelled int, bounced []recipient, err error) {
+	rows, err := c.QueryContext(ctx, `
+		SELECT id, dst_peer FROM messages
+		 WHERE dst_peer IS NOT NULL AND (?1 = '' OR dst_peer = ?1) AND relayed_at IS NULL
+		 ORDER BY id`, peer)
 	if err != nil {
-		return recipient{}, fmt.Errorf("read sender alias: %w", err)
+		return 0, nil, fmt.Errorf("read pending mail: %w", err)
 	}
-	if holder == "" {
-		return recipient{}, nil
+	type row struct {
+		id   int64
+		peer string
 	}
-	body := fmt.Sprintf("your message #%d to %s %s", id, alias, what)
-	if _, err := c.ExecContext(ctx, `
-		INSERT INTO messages(alias, sender_session, sender_label, body, hop, origin, cause_id, created_at)
-		VALUES (?, NULL, 'pager', ?, ?, ?, ?, ?)`,
-		holder, body, hop, deliver.OriginCaused, id, now); err != nil {
-		return recipient{}, fmt.Errorf("write bounce: %w", err)
+	var pending []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.peer); err != nil {
+			rows.Close()
+			return 0, nil, err
+		}
+		pending = append(pending, r)
 	}
-	return recipient{session: session, alias: holder, label: "pager"}, nil
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	for _, r := range pending {
+		if _, err := c.ExecContext(ctx,
+			"UPDATE messages SET relayed_at = ?, relay_result = ? WHERE id = ? AND relayed_at IS NULL",
+			now, result, r.id); err != nil {
+			return 0, nil, fmt.Errorf("cancel message %d: %w", r.id, err)
+		}
+		to, err := bounce(ctx, c, now, r.id, what(r.peer))
+		if err != nil {
+			return 0, nil, err
+		}
+		if to.alias != "" {
+			bounced = append(bounced, to)
+		}
+	}
+	return len(pending), bounced, nil
 }
 
 // ForceRemovePeer forgets a peer even though mail to it has no final result.
 //
-// Every such row is closed as cancelled and its sender told — with the caveat
-// that a transport may already have carried it, so it may still arrive. The
-// rows are kept, to age out like any other, and are never sent again: a peer
-// added later under the same name starts a new link with nothing pending.
+// Every such row is cancelled first: a peer added later under the same name
+// starts a new link with nothing pending.
 func ForceRemovePeer(ctx context.Context, st *store.Store, peer string, diag io.Writer) error {
-	name, err := deliver.NormalizePeerName(peer)
+	name, err := peers.NormalizeName(peer)
 	if err != nil {
 		return err
 	}
 	var bounced []recipient
 	var cancelled int
 	err = st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
-		bounced, cancelled = bounced[:0], 0
-		if _, err := readPeer(ctx, c, name); err != nil {
-			// An unknown peer is a person's mistake here, not a transport's,
-			// so it exits 1 as plain peer rm does.
-			var ee *ExitError
-			if errors.As(err, &ee) {
-				return ee.Err
-			}
-			return err
-		}
-		rows, err := c.QueryContext(ctx,
-			"SELECT id FROM messages WHERE dst_peer = ? AND relayed_at IS NULL ORDER BY dst_seq", name)
+		var err error
+		cancelled, bounced, err = cancelPending(ctx, c, st.Now(), name, "cancelled: peer removed (may still arrive)",
+			func(peer string) string {
+				return "was cancelled: peer " + peer + " was removed before it confirmed delivery, so it may still arrive"
+			})
 		if err != nil {
-			return fmt.Errorf("read pending mail: %w", err)
-		}
-		var ids []int64
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return err
-			}
-			ids = append(ids, id)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
 			return err
 		}
-
-		now := st.Now()
-		for _, id := range ids {
-			if _, err := c.ExecContext(ctx,
-				"UPDATE messages SET relayed_at = ?, relay_result = ? WHERE id = ? AND relayed_at IS NULL",
-				now, "cancelled: peer removed (may still arrive)", id); err != nil {
-				return fmt.Errorf("cancel message %d: %w", id, err)
-			}
-			cancelled++
-			to, err := bounce(ctx, c, now, id,
-				"was cancelled: peer "+name+" was removed before it confirmed delivery, so it may still arrive")
-			if err != nil {
-				return err
-			}
-			if to.alias != "" {
-				bounced = append(bounced, to)
-			}
-		}
-		if _, err := c.ExecContext(ctx, "DELETE FROM peers WHERE name = ?", name); err != nil {
-			return fmt.Errorf("remove peer %q: %w", name, err)
-		}
-		return nil
+		return peers.Drop(ctx, c, name)
 	})
 	if err != nil {
 		return err
@@ -858,56 +795,22 @@ func ForceRemovePeer(ctx context.Context, st *store.Store, peer string, diag io.
 }
 
 // ForceRotateStoreID gives this store a new id after cancelling every message
-// to every peer that has no final result, telling each sender it may still
-// arrive. See deliver.RotateStoreID for why pending mail cannot simply move to
-// the new id.
+// to every peer that has no final result. See peers.RotateStoreID for why
+// pending mail cannot simply move to the new id.
 func ForceRotateStoreID(ctx context.Context, st *store.Store, diag io.Writer) (string, error) {
 	var id string
 	var bounced []recipient
 	var cancelled int
 	err := st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
-		bounced, cancelled = bounced[:0], 0
-		rows, err := c.QueryContext(ctx,
-			"SELECT id, dst_peer FROM messages WHERE dst_peer IS NOT NULL AND relayed_at IS NULL ORDER BY id")
+		var err error
+		cancelled, bounced, err = cancelPending(ctx, c, st.Now(), "", "cancelled: store id replaced (may still arrive)",
+			func(peer string) string {
+				return "was cancelled: this store took a new id before peer " + peer + " confirmed delivery, so it may still arrive"
+			})
 		if err != nil {
-			return fmt.Errorf("read pending mail: %w", err)
-		}
-		type row struct {
-			id   int64
-			peer string
-		}
-		var pending []row
-		for rows.Next() {
-			var r row
-			if err := rows.Scan(&r.id, &r.peer); err != nil {
-				rows.Close()
-				return err
-			}
-			pending = append(pending, r)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
 			return err
 		}
-
-		now := st.Now()
-		for _, r := range pending {
-			if _, err := c.ExecContext(ctx,
-				"UPDATE messages SET relayed_at = ?, relay_result = ? WHERE id = ? AND relayed_at IS NULL",
-				now, "cancelled: store id replaced (may still arrive)", r.id); err != nil {
-				return fmt.Errorf("cancel message %d: %w", r.id, err)
-			}
-			cancelled++
-			to, err := bounce(ctx, c, now, r.id,
-				"was cancelled: this store took a new id before peer "+r.peer+" confirmed delivery, so it may still arrive")
-			if err != nil {
-				return err
-			}
-			if to.alias != "" {
-				bounced = append(bounced, to)
-			}
-		}
-		id, err = deliver.RelinkAll(ctx, c)
+		id, err = peers.RelinkAll(ctx, c)
 		return err
 	})
 	if err != nil {

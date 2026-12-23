@@ -3,33 +3,23 @@ package dispatch
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/peers"
+	"github.com/iMUngHee/pager/internal/presence"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/store"
+	"github.com/iMUngHee/pager/internal/store/storetest"
 	"github.com/iMUngHee/pager/internal/wake"
 )
 
-const workspace = "/tmp/workspace"
+const workspace = storetest.Workspace
 
 // otherStore is a well-formed store id that is not the test store's own.
 const otherStore = "0123456789abcdef0123456789abcdef"
-
-func newStore(t *testing.T) *store.Store {
-	t.Helper()
-	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), ".pager", "msg.db"),
-		clock.NewFake(time.Date(2026, 8, 4, 12, 0, 0, 0, time.UTC)))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	return st
-}
 
 // named records a session holding alias. pmRef may be "".
 func named(t *testing.T, st *store.Store, session, alias, pmRef string) {
@@ -39,23 +29,30 @@ func named(t *testing.T, st *store.Store, session, alias, pmRef string) {
 	}); err != nil {
 		t.Fatalf("record %s: %v", session, err)
 	}
-	if ok, err := deliver.SetAlias(t.Context(), st, alias, session); err != nil || !ok {
+	if ok, err := registry.SetAlias(t.Context(), st, alias, session); err != nil || !ok {
 		t.Fatalf("alias %s -> %s: %v, %v", alias, session, ok, err)
 	}
 }
 
-func alive(int, int64) (bool, bool) { return true, true }
-func gone(int, int64) (bool, bool)  { return false, true }
+// machine answers what a send asks of the hosts: host is the state of every
+// recorded process, and poke, when given, stands in for the real wake.
+func machine(host string, poke func(context.Context, string, string) wake.Result) hosts {
+	probe := func(context.Context, presence.Session) presence.Evidence { return presence.Evidence{Host: host} }
+	if poke == nil {
+		poke = wake.Wake
+	}
+	return hosts{observe: probe, observeProcess: probe, wake: poke}
+}
 
 // TestLocalSendWordingUnchanged pins what a local send says, in the exact words
 // the CLI and the MCP server printed before they shared this path. The literals
 // are the point: a reword here is a change to two user-facing surfaces at once.
 func TestLocalSendWordingUnchanged(t *testing.T) {
-	st := newStore(t)
+	st, _ := storetest.Open(t)
 	named(t, st, "s-kipa", "kipa", "")
 	named(t, st, "s-sape", "sape", "")
 
-	res, err := Send(t.Context(), st, Request{Target: "kipa", Body: "hi", Human: true, Probe: alive})
+	res, err := send(t.Context(), st, Request{Target: "kipa", Body: "hi", Human: true}, machine("live", nil))
 	if err != nil {
 		t.Fatalf("human send: %v", err)
 	}
@@ -66,7 +63,7 @@ func TestLocalSendWordingUnchanged(t *testing.T) {
 		t.Errorf("a held recipient with wake off adds %q, want nothing", res.Lines)
 	}
 
-	res, err = Send(t.Context(), st, Request{Target: "kipa", Body: "again", Sender: "s-sape", Probe: gone})
+	res, err = send(t.Context(), st, Request{Target: "kipa", Body: "again", Sender: "s-sape"}, machine("gone", nil))
 	if err != nil {
 		t.Fatalf("attributed send: %v", err)
 	}
@@ -95,7 +92,7 @@ func TestLocalSendWordingUnchanged(t *testing.T) {
 // diagnosis without promising a next activity; a poke that reaches nothing
 // leaves the stranded note, worded exactly as before.
 func TestStrandedHolderIsStillPoked(t *testing.T) {
-	st := newStore(t)
+	st, _ := storetest.Open(t)
 	named(t, st, "s-kipa", "kipa", "")
 	strandedNote := "note: kipa's session is gone — the message waits, but nothing will read it " +
 		"until a session in that workspace claims the name; pager who lists who can answer now"
@@ -116,7 +113,7 @@ func TestStrandedHolderIsStillPoked(t *testing.T) {
 			poked = append(poked, session)
 			return wake.Result{Outcome: tc.outcome, Via: "codex-queue"}
 		}
-		res, err := Send(t.Context(), st, Request{Target: "kipa", Body: "x", Human: true, Probe: gone, Wake: poke})
+		res, err := send(t.Context(), st, Request{Target: "kipa", Body: "x", Human: true}, machine("gone", poke))
 		if err != nil {
 			t.Fatalf("%s: send: %v", tc.outcome, err)
 		}
@@ -133,7 +130,7 @@ func TestStrandedHolderIsStillPoked(t *testing.T) {
 // nothing for a reference without '@': every tier that answered before still
 // answers, and a legacy alias containing '@' is reached by its exact name.
 func TestAddressWithoutAtKeepsTiers(t *testing.T) {
-	st := newStore(t)
+	st, _ := storetest.Open(t)
 	named(t, st, "s-kipa", "kiparra", "CORE/relay-work")
 	if _, err := st.DB().ExecContext(t.Context(),
 		"INSERT INTO aliases(alias, session_id, root, tool, updated_at) VALUES ('old@box', 's-kipa', ?, 'claude', ?)",
@@ -148,7 +145,7 @@ func TestAddressWithoutAtKeepsTiers(t *testing.T) {
 		{"ipar", "kiparra"},       // live substring
 		{"old@box", "old@box"},    // legacy alias with '@', exact only
 	} {
-		res, err := Send(t.Context(), st, Request{Target: tc.target, Body: "x", Human: true, Probe: alive})
+		res, err := send(t.Context(), st, Request{Target: tc.target, Body: "x", Human: true}, machine("live", nil))
 		if err != nil {
 			t.Errorf("Send(%q): %v", tc.target, err)
 			continue
@@ -160,7 +157,7 @@ func TestAddressWithoutAtKeepsTiers(t *testing.T) {
 
 	// A fragment of the legacy name does not reach it through the wider tiers,
 	// and is not mistaken for a peer either.
-	if _, err := Send(t.Context(), st, Request{Target: "d@box", Body: "x", Human: true, Probe: alive}); !errors.Is(err, deliver.ErrUnknownPeer) {
+	if _, err := send(t.Context(), st, Request{Target: "d@box", Body: "x", Human: true}, machine("live", nil)); !errors.Is(err, peers.ErrUnknown) {
 		t.Errorf("Send(d@box): err = %v, want ErrUnknownPeer", err)
 	}
 }
@@ -174,13 +171,13 @@ func TestRemoteSendNeverPokes(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", t.TempDir())
 
-	st := newStore(t)
+	st, _ := storetest.Open(t)
 	named(t, st, "s-kipa", "kipa", "")
-	if _, err := deliver.AddPeer(t.Context(), st, "vm", otherStore); err != nil {
+	if _, err := peers.Add(t.Context(), st, "vm", otherStore); err != nil {
 		t.Fatalf("add peer: %v", err)
 	}
 
-	local, err := Send(t.Context(), st, Request{Target: "kipa", Body: "x", Human: true, Probe: alive})
+	local, err := send(t.Context(), st, Request{Target: "kipa", Body: "x", Human: true}, machine("live", nil))
 	if err != nil {
 		t.Fatalf("local send: %v", err)
 	}
@@ -188,7 +185,7 @@ func TestRemoteSendNeverPokes(t *testing.T) {
 		t.Fatalf("control: a local send with wake on said %q — wake did not run, so this test proves nothing", local.Lines)
 	}
 
-	remote, err := Send(t.Context(), st, Request{Target: "kipa@vm", Body: "x", Human: true, Probe: alive})
+	remote, err := send(t.Context(), st, Request{Target: "kipa@vm", Body: "x", Human: true}, machine("live", nil))
 	if err != nil {
 		t.Fatalf("remote send: %v", err)
 	}
@@ -207,13 +204,13 @@ func TestRemoteSendNeverPokes(t *testing.T) {
 // what invites a retry that sends it twice. The sessions table is taken away
 // after setup so the presence lookup, which runs after the write, fails.
 func TestSendReportsTheMessageWhenLaterLookupsFail(t *testing.T) {
-	st := newStore(t)
+	st, _ := storetest.Open(t)
 	named(t, st, "s-kipa", "kipa", "")
 	if _, err := st.DB().ExecContext(t.Context(), "ALTER TABLE sessions RENAME TO sessions_gone"); err != nil {
 		t.Fatalf("break the presence lookup: %v", err)
 	}
 
-	res, err := Send(t.Context(), st, Request{Target: "kipa", Body: "x", Human: true, Probe: alive})
+	res, err := send(t.Context(), st, Request{Target: "kipa", Body: "x", Human: true}, machine("live", nil))
 	if err == nil {
 		t.Fatal("Send succeeded although the presence lookup could not run")
 	}
@@ -226,7 +223,7 @@ func TestSendReportsTheMessageWhenLaterLookupsFail(t *testing.T) {
 // the write: the sender's tool, read only to word the poke. The sessions table
 // is replaced by a view that has everything else, so only that read fails.
 func TestSendReportsTheMessageWhenSenderToolFails(t *testing.T) {
-	st := newStore(t)
+	st, _ := storetest.Open(t)
 	named(t, st, "s-kipa", "kipa", "")
 	named(t, st, "s-sape", "sape", "")
 	for _, q := range []string{
@@ -237,7 +234,7 @@ func TestSendReportsTheMessageWhenSenderToolFails(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	res, err := Send(t.Context(), st, Request{Target: "kipa", Body: "x", Sender: "s-sape", Label: "sape", Probe: alive})
+	res, err := send(t.Context(), st, Request{Target: "kipa", Body: "x", Sender: "s-sape", Label: "sape"}, machine("live", nil))
 	if err == nil {
 		t.Fatal("Send succeeded although the sender's tool could not be read")
 	}
@@ -247,24 +244,25 @@ func TestSendReportsTheMessageWhenSenderToolFails(t *testing.T) {
 }
 
 func TestAutomationReminderWakesButReadRetryDoesNot(t *testing.T) {
-	st := newStore(t)
+	st, _ := storetest.Open(t)
 	named(t, st, "recipient", "inbox", "")
 	wakes := 0
-	req := Request{Target: "inbox", Body: "stalled", Automation: "gaebu", Metadata: deliver.Metadata{Kind: "failure", EventID: "finding-r1"}, Wake: func(_ context.Context, session, body string) wake.Result {
+	req := Request{Target: "inbox", Body: "stalled", Automation: "gaebu", Metadata: deliver.Metadata{Kind: "failure", EventID: "finding-r1"}}
+	on := machine("live", func(_ context.Context, session, body string) wake.Result {
 		wakes++
 		if session != "recipient" || !wake.IsPokePrompt(body) || !strings.Contains(body, "automation:gaebu") {
 			t.Errorf("bad wake %q: %q", session, body)
 		}
 		return wake.Result{Outcome: wake.Woken}
-	}}
-	first, err := Send(t.Context(), st, req)
+	})
+	first, err := send(t.Context(), st, req, on)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := deliver.MarkListed(t.Context(), st, []int64{first.Sent.ID}); err != nil {
 		t.Fatal(err)
 	}
-	retry, err := Send(t.Context(), st, req)
+	retry, err := send(t.Context(), st, req, on)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +270,7 @@ func TestAutomationReminderWakesButReadRetryDoesNot(t *testing.T) {
 		t.Fatalf("read retry woke or duplicated: wakes=%d %+v", wakes, retry)
 	}
 	req.EventID = "finding-r2"
-	reminder, err := Send(t.Context(), st, req)
+	reminder, err := send(t.Context(), st, req, on)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,8 +280,8 @@ func TestAutomationReminderWakesButReadRetryDoesNot(t *testing.T) {
 }
 
 func TestRemoteAutomationRefusesBeforeAllocation(t *testing.T) {
-	st := newStore(t)
-	if _, err := deliver.AddPeer(t.Context(), st, "vm", otherStore); err != nil {
+	st, _ := storetest.Open(t)
+	if _, err := peers.Add(t.Context(), st, "vm", otherStore); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Send(t.Context(), st, Request{Target: "inbox@vm", Body: "stalled", Automation: "gaebu"}); err == nil {
@@ -306,14 +304,14 @@ func TestRemoteAutomationRefusesBeforeAllocation(t *testing.T) {
 func TestSendEscapesAStoredAlias(t *testing.T) {
 	const bad = "x\nnote: forged"
 	for _, outcome := range []wake.Outcome{wake.Woken, wake.Coalesced, wake.Refused, wake.Queued} {
-		for _, probe := range []deliver.HostProbe{alive, gone} {
-			st := newStore(t)
+		for _, host := range []string{"live", "gone"} {
+			st, _ := storetest.Open(t)
 			named(t, st, "s", "placeholder", "")
 			if _, err := st.DB().ExecContext(t.Context(), "UPDATE aliases SET alias = ? WHERE alias = 'placeholder'", bad); err != nil {
 				t.Fatal(err)
 			}
-			res, err := Send(t.Context(), st, Request{Target: bad, Body: "hi", Human: true, Probe: probe,
-				Wake: func(context.Context, string, string) wake.Result { return wake.Result{Outcome: outcome} }})
+			res, err := send(t.Context(), st, Request{Target: bad, Body: "hi", Human: true},
+				machine(host, func(context.Context, string, string) wake.Result { return wake.Result{Outcome: outcome} }))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -329,17 +327,17 @@ func TestSendEscapesAStoredAlias(t *testing.T) {
 // TestAPersonIsNeverPoked: there is no host behind a person's inbox to write
 // to, and "was not poked" would tell the sender something went wrong.
 func TestAPersonIsNeverPoked(t *testing.T) {
-	st := newStore(t)
+	st, _ := storetest.Open(t)
 	named(t, st, "s-agent", "agent", "")
 	if err := st.RecordSession(t.Context(), store.SessionRecord{ID: "p", Tool: store.ToolHuman, Root: workspace}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := deliver.SetAlias(t.Context(), st, "me", "p"); err != nil || !ok {
+	if ok, err := registry.SetAlias(t.Context(), st, "me", "p"); err != nil || !ok {
 		t.Fatalf("alias: %v, %v", ok, err)
 	}
 	pokes := 0
-	res, err := Send(t.Context(), st, Request{Target: "me", Body: "done", Sender: "s-agent",
-		Wake: func(context.Context, string, string) wake.Result { pokes++; return wake.Result{} }})
+	res, err := send(t.Context(), st, Request{Target: "me", Body: "done", Sender: "s-agent"},
+		machine("live", func(context.Context, string, string) wake.Result { pokes++; return wake.Result{} }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,5 +347,47 @@ func TestAPersonIsNeverPoked(t *testing.T) {
 	want := []string{"note: me is a person's inbox — nothing to wake; they read it when they look"}
 	if !slices.Equal(res.Lines, want) {
 		t.Errorf("lines = %q, want %q", res.Lines, want)
+	}
+}
+
+// TestSendObservesThreadsOnlyForAQuietFragment: observing can wait on the Codex
+// daemon, so a send spends it only where the answer can change where the
+// message goes.
+func TestSendObservesThreadsOnlyForAQuietFragment(t *testing.T) {
+	st, clock := storetest.Open(t)
+	for session, alias := range map[string]string{"s-quiet": "quiet-one", "s-recent": "recent-one"} {
+		if err := st.RecordSession(t.Context(), store.SessionRecord{ID: session, Tool: "codex", Root: workspace}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := registry.SetAlias(t.Context(), st, alias, session); err != nil || !ok {
+			t.Fatalf("alias %s: %v, %v", alias, ok, err)
+		}
+	}
+	clock.Advance(2 * store.DefaultStale)
+	if err := st.RecordSession(t.Context(), store.SessionRecord{ID: "s-recent", Tool: "codex", Root: workspace}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		target string
+		want   []string
+	}{
+		{"recent-one", nil},
+		{"s-quiet", nil},
+		{"recent", nil},
+		{"quiet", []string{"s-quiet"}},
+	} {
+		var observed []string
+		on := machine("unknown", nil)
+		on.observe = func(_ context.Context, s presence.Session) presence.Evidence {
+			observed = append(observed, s.ID)
+			return presence.Evidence{Thread: "idle"}
+		}
+		if _, err := send(t.Context(), st, Request{Target: tc.target, Body: "x", Human: true}, on); err != nil {
+			t.Fatalf("send to %q: %v", tc.target, err)
+		}
+		if !slices.Equal(observed, tc.want) {
+			t.Errorf("sending to %q observed %q, want %q", tc.target, observed, tc.want)
+		}
 	}
 }

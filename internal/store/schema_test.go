@@ -366,7 +366,7 @@ func TestMigrationFourKeepsExistingRows(t *testing.T) {
 		}
 	}
 
-	upgradedID, err := s.ID(t.Context())
+	upgradedID, err := ID(t.Context(), s)
 	if err != nil {
 		t.Fatalf("ID on the upgraded store: %v", err)
 	}
@@ -379,7 +379,7 @@ func TestMigrationFourKeepsExistingRows(t *testing.T) {
 		t.Fatalf("Open a fresh database: %v", err)
 	}
 	t.Cleanup(func() { _ = fresh.Close() })
-	freshID, err := fresh.ID(t.Context())
+	freshID, err := ID(t.Context(), fresh)
 	if err != nil {
 		t.Fatalf("ID on the fresh store: %v", err)
 	}

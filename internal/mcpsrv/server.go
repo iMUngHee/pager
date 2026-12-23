@@ -18,6 +18,9 @@ import (
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/dispatch"
 	"github.com/iMUngHee/pager/internal/display"
+	"github.com/iMUngHee/pager/internal/peers"
+	"github.com/iMUngHee/pager/internal/presence"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/sessionref"
 	"github.com/iMUngHee/pager/internal/store"
 	"github.com/iMUngHee/pager/internal/version"
@@ -118,11 +121,8 @@ func (s *Server) session(ctx context.Context, req mcp.CallToolRequest) (string, 
 			if !ok || strings.TrimSpace(id) == "" {
 				return "", fmt.Errorf("%w (invalid MCP _meta.threadId)", deliver.ErrUnattributed)
 			}
-			var known bool
-			if err := s.st.DB().QueryRowContext(ctx, `
-				SELECT EXISTS(SELECT 1 FROM sessions
-				 WHERE session_id = ? AND tool = 'codex' AND heartbeat_at >= ?)`,
-				id, s.st.Now()-store.DefaultStale.Milliseconds()).Scan(&known); err != nil {
+			known, err := registry.FreshCodex(ctx, s.st, id, store.DefaultStale)
+			if err != nil {
 				return "", err
 			}
 			if !known {
@@ -141,7 +141,7 @@ func (s *Server) session(ctx context.Context, req mcp.CallToolRequest) (string, 
 	if !ref.Attributed() {
 		return "", fmt.Errorf("%w (no hook has recorded this session yet)", deliver.ErrUnattributed)
 	}
-	tool, err := deliver.SenderTool(ctx, s.st, ref.SessionID)
+	tool, err := registry.ToolOf(ctx, s.st, ref.SessionID)
 	if err != nil {
 		return "", err
 	}
@@ -209,18 +209,18 @@ func (s *Server) handleSend(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 // with no way to learn a name at all, which is the situation this tool exists to
 // end.
 //
-// The rendering is deliver.FormatRoster, the same call `pager who` makes.
+// The rendering is registry.FormatRoster, the same call `pager who` makes.
 func (s *Server) handleRoster(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	entries, err := deliver.Roster(ctx, s.st, store.DefaultStale, deliver.RosterOptions{All: req.GetBool("all", false)})
+	entries, err := registry.Roster(ctx, s.st, store.DefaultStale, presence.NewProbe(), registry.RosterOptions{All: req.GetBool("all", false)})
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	peers, err := deliver.PeersSeen(ctx, s.st)
+	seen, err := peers.Observed(ctx, s.st)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
 	}
-	return mcp.NewToolResultText(deliver.FormatRoster(entries, s.st.Now(), true) +
-		deliver.FormatPeerFooter(peers, s.st.Now())), nil
+	return mcp.NewToolResultText(registry.FormatRoster(entries, s.st.Now(), true) +
+		peers.FormatFooter(seen, s.st.Now())), nil
 }
 
 func (s *Server) handleList(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

@@ -15,6 +15,8 @@ import (
 
 	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/peers"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/store"
 )
 
@@ -165,7 +167,7 @@ func seed(t *testing.T, st *store.Store, id, alias string) {
 	}); err != nil {
 		t.Fatalf("record %s: %v", id, err)
 	}
-	if ok, err := deliver.SetAlias(t.Context(), st, alias, id); err != nil || !ok {
+	if ok, err := registry.SetAlias(t.Context(), st, alias, id); err != nil || !ok {
 		t.Fatalf("alias %s: ok=%v err=%v", alias, ok, err)
 	}
 }
@@ -328,7 +330,7 @@ func TestSendReportsAnAmbiguousTarget(t *testing.T) {
 	st := newStore(t)
 	seed(t, st, "sender-session", "sender-box")
 	seed(t, st, "r1", "review-one")
-	if ok, err := deliver.SetAlias(t.Context(), st, "review-two", "r1"); err != nil || !ok {
+	if ok, err := registry.SetAlias(t.Context(), st, "review-two", "r1"); err != nil || !ok {
 		t.Fatalf("second alias: ok=%v err=%v", ok, err)
 	}
 	t.Setenv("PAGER_SESSION", "sender-session")
@@ -564,7 +566,7 @@ func TestSendReportsAStrandedHolder(t *testing.T) {
 		t.Fatalf("msg_send failed: %s", text(t, resp))
 	}
 	got := text(t, resp)
-	if want := deliver.PresenceStranded.Note("gone-box"); !strings.Contains(got, want) {
+	if want := registry.PresenceStranded.Note("gone-box"); !strings.Contains(got, want) {
 		t.Errorf("msg_send result:\n%s\ndoes not contain the shared note:\n%s", got, want)
 	}
 	if strings.Contains(got, "was not poked") {
@@ -890,7 +892,7 @@ func TestSendSaysItIsStoredOnALateFailure(t *testing.T) {
 func TestRosterListsPeers(t *testing.T) {
 	st := newStore(t)
 	seed(t, st, "me", "my-box")
-	if _, err := deliver.AddPeer(t.Context(), st, "vm", "0123456789abcdef0123456789abcdef"); err != nil {
+	if _, err := peers.Add(t.Context(), st, "vm", "0123456789abcdef0123456789abcdef"); err != nil {
 		t.Fatalf("add peer: %v", err)
 	}
 	s := start(t, st)

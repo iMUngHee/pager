@@ -6,7 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iMUngHee/pager/internal/peers"
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/store"
+	"github.com/iMUngHee/pager/internal/store/storetest"
 )
 
 func outSeq(t *testing.T, st *store.Store, peer string) int64 {
@@ -35,12 +38,12 @@ func messageCount(t *testing.T, st *store.Store) int {
 // delivery, claiming, listing, the expired count, the inbox overview and the
 // orphan hint. Otherwise it would be delivered here and relayed as well.
 func TestOutboundRowNotDeliveredToLegacyAlias(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	lim := DefaultLimits()
 	mustAddPeer(t, st, "vm")
 
-	addSession(t, st, "gone", workspace, "")
-	legacyAlias(t, st, "zed@vm", "gone")
+	storetest.AddSession(t, st, "gone", workspace, "")
+	storetest.InsertAlias(t, st, "zed@vm", "gone")
 	old, err := Send(t.Context(), st, SendRequest{Alias: "zed@vm", Peer: "vm", Body: "for the orphan", Human: true})
 	if err != nil {
 		t.Fatalf("send to zed@vm: %v", err)
@@ -51,8 +54,8 @@ func TestOutboundRowNotDeliveredToLegacyAlias(t *testing.T) {
 	}
 	fake.Advance(lim.InjectTTL + time.Hour) // both rows are now past the delivery window; "gone" is stale
 
-	addSession(t, st, "s1", workspace, "")
-	legacyAlias(t, st, "kipa@vm", "s1")
+	storetest.AddSession(t, st, "s1", workspace, "")
+	storetest.InsertAlias(t, st, "kipa@vm", "s1")
 	fresh, err := Send(t.Context(), st, SendRequest{Alias: "kipa@vm", Peer: "vm", Body: "fresh", Human: true})
 	if err != nil {
 		t.Fatalf("send the fresh one: %v", err)
@@ -88,7 +91,7 @@ func TestOutboundRowNotDeliveredToLegacyAlias(t *testing.T) {
 		}
 	}
 
-	orphans, err := OrphanAliases(t.Context(), st, workspace, tool, stale)
+	orphans, err := registry.OrphanAliases(t.Context(), st, workspace, tool, stale, unseen)
 	if err != nil {
 		t.Fatalf("OrphanAliases: %v", err)
 	}
@@ -110,14 +113,14 @@ func TestLocalAndImportedRowsDoNotCreateGlobalQuota(t *testing.T) {
 			if _, err := st.DB().ExecContext(t.Context(), `
 				INSERT INTO messages(alias, body, hop, origin, created_at, src_peer, src_store, src_id)
 				VALUES ('kipa', 'x', 1, 'human', ?, ?, ?, ?)`,
-				st.Now(), srcPeer, nullable(peerStore(srcPeer)), i+1); err != nil {
+				st.Now(), srcPeer, orNull(peerStore(srcPeer)), i+1); err != nil {
 				t.Fatalf("seed row %d: %v", i, err)
 			}
 		}
 	}
 
 	t.Run("local rows do not limit sends", func(t *testing.T) {
-		st, _ := newStore(t)
+		st, _ := storetest.Open(t)
 		seed(t, st, nil)
 		if _, err := Send(t.Context(), st, SendRequest{Alias: "kipa", Body: "one more", Human: true}); err != nil {
 			t.Fatalf("send after %d local human rows: err = %v, want acceptance past the former quota", maxHumanPerWindow, err)
@@ -125,7 +128,7 @@ func TestLocalAndImportedRowsDoNotCreateGlobalQuota(t *testing.T) {
 	})
 
 	t.Run("imported rows do not", func(t *testing.T) {
-		st, _ := newStore(t)
+		st, _ := storetest.Open(t)
 		seed(t, st, "mac")
 		if _, err := Send(t.Context(), st, SendRequest{Alias: "kipa", Body: "one more", Human: true}); err != nil {
 			t.Fatalf("send after %d imported rows: %v", maxHumanPerWindow, err)
@@ -146,7 +149,7 @@ func peerStore(srcPeer any) string {
 // that is then refused would be a gap the receiving store waits on forever.
 // The same holds for every other refusal, so a breaker refusal is checked too.
 func TestSendRefusesOversizedRemoteBody(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	mustAddPeer(t, st, "vm")
 
 	_, err := Send(t.Context(), st, SendRequest{
@@ -188,7 +191,7 @@ func TestSendRefusesOversizedRemoteBody(t *testing.T) {
 	// An address on a peer that is not registered fails without a row: the
 	// sequence UPDATE finds nothing and the transaction rolls back.
 	before := messageCount(t, st)
-	if _, err := Send(t.Context(), st, SendRequest{Alias: "kipa@nowhere", Peer: "nowhere", Body: "x", Human: true}); !errors.Is(err, ErrUnknownPeer) {
+	if _, err := Send(t.Context(), st, SendRequest{Alias: "kipa@nowhere", Peer: "nowhere", Body: "x", Human: true}); !errors.Is(err, peers.ErrUnknown) {
 		t.Errorf("send to an unregistered peer: err = %v, want ErrUnknownPeer", err)
 	}
 	if n := messageCount(t, st); n != before {
@@ -210,7 +213,7 @@ func TestSendRefusesOversizedRemoteBody(t *testing.T) {
 // TestSendRefusesAddressOffItsPeer: a remote send whose address does not end
 // in the peer it names is a caller bug, refused before anything is written.
 func TestSendRefusesAddressOffItsPeer(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	mustAddPeer(t, st, "vm")
 	if _, err := Send(t.Context(), st, SendRequest{Alias: "kipa@lab", Peer: "vm", Body: "x", Human: true}); err == nil {
 		t.Error("Send(kipa@lab, peer vm) succeeded")
@@ -227,7 +230,7 @@ func TestSendRefusesAddressOffItsPeer(t *testing.T) {
 // carries is bounded when the message is sent, so no record can outgrow the
 // reader's line bound and block its link for good. Local mail is unaffected.
 func TestSendRefusesOversizedRemoteLabelOrName(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	mustAddPeer(t, st, "vm")
 	if _, err := Send(t.Context(), st, SendRequest{
 		Alias: "kipa@vm", Peer: "vm", Body: "x", Label: strings.Repeat("l", MaxRelayLabel+1), Human: true,
@@ -256,7 +259,7 @@ func TestSendRefusesOversizedRemoteLabelOrName(t *testing.T) {
 // store refuse in one shape — what is too large, its size, the limit — so a
 // reader who has met one recognises the others.
 func TestRemoteSendLimitsReadAlike(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	mustAddPeer(t, st, "vm")
 	for _, tc := range []struct {
 		name string

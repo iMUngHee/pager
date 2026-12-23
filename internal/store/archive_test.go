@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/iMUngHee/pager/internal/clock"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/iMUngHee/pager/internal/clock"
 )
 
 // insertHuman adds a --human message: no sending session, no cause. delivered

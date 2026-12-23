@@ -146,7 +146,7 @@ func Candidates(ctx context.Context, st *store.Store, session string, lim Limits
 	now := st.Now()
 	windowStart := now - lim.InjectTTL.Milliseconds()
 
-	rows, err := st.DB().QueryContext(ctx, `
+	rows, err := st.QueryContext(ctx, `
 		SELECT m.id, COALESCE(m.sender_label, ''), m.body, m.hop, m.created_at,
 		       COALESCE(m.src_peer, ''), COALESCE(m.src_from, ''),m.event_kind,m.wake_note
 		  FROM messages m JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
@@ -187,7 +187,7 @@ func Candidates(ctx context.Context, st *store.Store, session string, lim Limits
 	// than the old one, so the count never rises, the tail never grows, and a
 	// batch never shrinks.
 	var expired int
-	if err := st.DB().QueryRowContext(ctx, `
+	if err := st.QueryRowContext(ctx, `
 		SELECT count(*) FROM messages m JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
 		 WHERE a.session_id = ? AND `+undealtWith+` AND m.created_at < ?`,
 		session, windowStart).Scan(&expired); err != nil {

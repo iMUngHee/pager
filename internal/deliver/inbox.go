@@ -12,7 +12,7 @@ import (
 // The host fields are reported rather than judged. Whether the process behind
 // an inbox is still running is a question only the machine the session runs on
 // can answer, and answering it means reading process state — which this package
-// does not do. A caller pairs these with sessionref.Alive and renders a word.
+// does not do. A caller hands these to presence.ObserveHost for a word.
 type Inbox struct {
 	Alias string
 	// Waiting is how many messages nobody has dealt with: neither injected by
@@ -40,7 +40,7 @@ type Inbox struct {
 //
 // Aliases with nothing waiting are left out. The question is who is waiting,
 // and a row of zeroes is not an answer to it — a caller wanting the full roster
-// wants sessions, which is Roster's job.
+// wants sessions, which is registry.Roster's job.
 //
 // The order is alphabetical rather than by pressure because the intended
 // consumer redraws every second: sorting by count would make the display
@@ -50,7 +50,7 @@ type Inbox struct {
 // what makes claim possible at all — and mail sitting in an inbox whose holder
 // is gone is exactly the case worth surfacing, not the one to drop.
 func Inboxes(ctx context.Context, st *store.Store) ([]Inbox, error) {
-	rows, err := st.DB().QueryContext(ctx, `
+	rows, err := st.QueryContext(ctx, `
 		SELECT m.alias, COUNT(m.id),
 		       COALESCE(a.session_id, ''), COALESCE(s.host_pid, 0), COALESCE(s.host_start, 0)
 		  FROM messages m

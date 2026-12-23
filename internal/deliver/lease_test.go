@@ -7,13 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/store"
+	"github.com/iMUngHee/pager/internal/store/storetest"
 )
 
 // --- helpers -----------------------------------------------------------
 
 func TestUnreadMailPrecedesPolledMailWithinBatchBudget(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	inboxSession(t, st, "B", "inboxB")
 	old := queue(t, st, "inboxB", "sender", "already polled")
 	if _, err := MarkListed(t.Context(), st, []int64{old}); err != nil {
@@ -46,7 +48,7 @@ func TestUnreadMailPrecedesPolledMailWithinBatchBudget(t *testing.T) {
 // leave renderTail unexecuted, and renderTail's expired branch had no coverage
 // at all before this test.
 func TestExpiredCountMatchesTheExpiredListing(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
@@ -92,7 +94,7 @@ func TestExpiredCountMatchesTheExpiredListing(t *testing.T) {
 // delivered_at alone, and this test is here so that a future reader who mistakes
 // the re-injection for a bug cannot "fix" it quietly.
 func TestPolledMessageIsStillDelivered(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	ctx := t.Context()
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
@@ -127,7 +129,7 @@ func TestPolledMessageIsStillDelivered(t *testing.T) {
 // inboxSession wires one session with one inbox, the minimum a recipient needs.
 func inboxSession(t *testing.T, st *store.Store, session, alias string) {
 	t.Helper()
-	addSession(t, st, session, workspace, "")
+	storetest.AddSession(t, st, session, workspace, "")
 	mustSetAlias(t, st, alias, session)
 }
 
@@ -179,7 +181,7 @@ func collect(t *testing.T, st *store.Store, session string, lim Limits) Batch {
 // --- claiming ----------------------------------------------------------
 
 func TestClaimAssignsSequentialSeq(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	inboxSession(t, st, "B", "inboxB")
 	first := queue(t, st, "inboxB", "@a", "one")
 	second := queue(t, st, "inboxB", "@a", "two")
@@ -203,7 +205,7 @@ func TestClaimAssignsSequentialSeq(t *testing.T) {
 // too. Otherwise the cursor would advance over sequence numbers no message ever
 // carried, and the gap would be indistinguishable from a lost delivery.
 func TestClaimRollsBack(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	ctx := t.Context()
 	inboxSession(t, st, "B", "inboxB")
 	queue(t, st, "inboxB", "@a", "fine")
@@ -237,7 +239,7 @@ func TestClaimRollsBack(t *testing.T) {
 // TestCrashBeforeConfirm: a run that claims and then dies loses nothing. Once
 // the lease expires the messages become claimable again.
 func TestCrashBeforeConfirm(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
 	id := queue(t, st, "inboxB", "@a", "important")
@@ -266,7 +268,7 @@ func TestCrashBeforeConfirm(t *testing.T) {
 // one stays an unused gap, which the design permits precisely so that
 // sequence numbers never have to be recycled.
 func TestReclaimNewSeq(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
 	id := queue(t, st, "inboxB", "@a", "x")
@@ -284,7 +286,7 @@ func TestReclaimNewSeq(t *testing.T) {
 }
 
 func TestNoRedeliverAfterConfirm(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
 	queue(t, st, "inboxB", "@a", "once")
@@ -303,7 +305,7 @@ func TestNoRedeliverAfterConfirm(t *testing.T) {
 // TestNoRetryAfterInjectTTL: past the window the message stops being retried
 // but is not discarded — it is still there to be listed and resent by hand.
 func TestNoRetryAfterInjectTTL(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
 	id := queue(t, st, "inboxB", "@a", "stale")
@@ -333,7 +335,7 @@ func TestNoRetryAfterInjectTTL(t *testing.T) {
 // budget decides. What does not fit is left entirely untouched, so the next run
 // takes it immediately rather than waiting out a lease nobody meant to hold.
 func TestBudgetHoldsBackWithoutStarving(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
 
@@ -364,7 +366,7 @@ func TestBudgetHoldsBackWithoutStarving(t *testing.T) {
 }
 
 func TestBatchCountCapsBeforeBudget(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
 	for range lim.MaxBatch + 3 {
@@ -381,7 +383,7 @@ func TestBatchCountCapsBeforeBudget(t *testing.T) {
 }
 
 func TestBodyTruncation(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
 	queue(t, st, "inboxB", "@a", strings.Repeat("가", 400))
@@ -405,7 +407,7 @@ func TestBodyTruncation(t *testing.T) {
 // TestOversizedMessageStillDelivered: holding a message that can never fit
 // would hold it forever.
 func TestOversizedMessageStillDelivered(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	lim := DefaultLimits()
 	lim.MaxInjectBytes = 10 // smaller than any rendering
 	inboxSession(t, st, "B", "inboxB")
@@ -420,7 +422,7 @@ func TestOversizedMessageStillDelivered(t *testing.T) {
 // --- rendering ---------------------------------------------------------
 
 func TestRenderCarriesSenderAndID(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	inboxSession(t, st, "B", "inboxB")
 	id := queue(t, st, "inboxB", "@alice", "ship it")
 
@@ -438,25 +440,13 @@ func TestRenderEmptyBatchIsSilent(t *testing.T) {
 	}
 }
 
-func TestRenderOrphanHint(t *testing.T) {
-	out := RenderOrphanHint([]Orphan{{Alias: "baz", Pending: 3}})
-	for _, want := range []string{"baz", "3 messages", "pager claim baz"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("hint is missing %q:\n%s", want, out)
-		}
-	}
-	if RenderOrphanHint(nil) != "" {
-		t.Error("an empty orphan list produced output")
-	}
-}
-
 // --- handover ----------------------------------------------------------
 
 // TestReclaimAfterAliasHandover: once an inbox moves, its pending mail is
 // sequenced from the new holder's cursor, and the previous holder's
 // confirmation no longer applies to it.
 func TestReclaimAfterAliasHandover(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	ctx := t.Context()
 	lim := DefaultLimits()
 
@@ -470,8 +460,8 @@ func TestReclaimAfterAliasHandover(t *testing.T) {
 
 	// The holder goes away; the lease and the session both lapse.
 	fake.Advance(stale + time.Hour)
-	addSession(t, st, "new", workspace, "")
-	if ok, err := ClaimAlias(ctx, st, "shared", "new", stale, ClaimOptions{AllowUnknown: true}); err != nil || !ok {
+	storetest.AddSession(t, st, "new", workspace, "")
+	if ok, err := registry.ClaimAlias(ctx, st, "shared", "new", stale, unseen, registry.ClaimOptions{AllowUnknown: true}); err != nil || !ok {
 		t.Fatalf("ClaimAlias: ok=%v err=%v", ok, err)
 	}
 
@@ -493,5 +483,42 @@ func TestReclaimAfterAliasHandover(t *testing.T) {
 	}
 	if got.Delivered != 0 {
 		t.Errorf("the previous holder confirmed %d messages, want 0", got.Delivered)
+	}
+}
+
+// TestClaimTransfersAutoName: automatic names are never reclaimed by the
+// system, but a person can still take one over. Mail addressed to a session
+// that is gone would otherwise be stranded, since claiming is the only way to
+// reach an inbox whose holder ended.
+func TestClaimTransfersAutoName(t *testing.T) {
+	st, fake := storetest.Open(t)
+	ctx := t.Context()
+	storetest.AddSession(t, st, "old", workspace, "")
+	name, assigned, err := registry.EnsureAutoAlias(ctx, st, "old")
+	if err != nil || !assigned {
+		t.Fatalf("EnsureAutoAlias: assigned %v, err %v", assigned, err)
+	}
+	queue(t, st, name, "a", "left behind")
+
+	fake.Advance(stale + time.Hour)
+	storetest.AddSession(t, st, "new", workspace, "")
+
+	ok, err := registry.ClaimAlias(ctx, st, name, "new", stale, unseen, registry.ClaimOptions{AllowUnknown: true})
+	if err != nil {
+		t.Fatalf("ClaimAlias: %v", err)
+	}
+	if !ok {
+		t.Fatal("an automatic name could not be claimed from a session that is gone")
+	}
+	if primary, err := registry.PrimaryAlias(ctx, st, "new"); err != nil || primary != name {
+		t.Errorf("primary alias of the claimant = %q (err %v), want %q", primary, err, name)
+	}
+
+	waiting, _, err := Candidates(ctx, st, "new", DefaultLimits())
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	if len(waiting) != 1 {
+		t.Errorf("the claimant has %d messages waiting, want the 1 left behind", len(waiting))
 	}
 }

@@ -12,6 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/iMUngHee/pager/internal/store"
+	"github.com/iMUngHee/pager/internal/store/storetest"
 )
 
 // --- helpers -----------------------------------------------------------
@@ -116,8 +117,8 @@ func mustSend(t *testing.T, st *store.Store, req SendRequest) Sent {
 // twoSessions wires A and B with an inbox each, the minimum for a chain.
 func twoSessions(t *testing.T, st *store.Store) {
 	t.Helper()
-	addSession(t, st, "A", workspace, "")
-	addSession(t, st, "B", workspace, "")
+	storetest.AddSession(t, st, "A", workspace, "")
+	storetest.AddSession(t, st, "B", workspace, "")
 	mustSetAlias(t, st, "inboxA", "A")
 	mustSetAlias(t, st, "inboxB", "B")
 }
@@ -125,7 +126,7 @@ func twoSessions(t *testing.T, st *store.Store) {
 // --- send and depth ----------------------------------------------------
 
 func TestSendRefusesWithoutContext(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	_, err := Send(t.Context(), st, SendRequest{Alias: "inbox", Body: "hi"})
 	if !errors.Is(err, ErrUnattributed) {
 		t.Fatalf("err = %v, want ErrUnattributed", err)
@@ -141,7 +142,7 @@ func TestSendRefusesWithoutContext(t *testing.T) {
 }
 
 func TestSendHumanAssertionNeedsNoSession(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	sent := mustSend(t, st, SendRequest{Alias: "inbox", Body: "hi", Human: true})
 	if sent.Hop != 0 || sent.Origin != OriginHuman {
 		t.Errorf("sent = %+v, want hop 0 and origin %q", sent, OriginHuman)
@@ -149,7 +150,7 @@ func TestSendHumanAssertionNeedsNoSession(t *testing.T) {
 }
 
 func TestSendRefusesUnknownSession(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	_, err := Send(t.Context(), st, SendRequest{Alias: "inbox", Body: "hi", Sender: "never-attached"})
 	if !errors.Is(err, ErrUnattributed) {
 		t.Errorf("err = %v, want ErrUnattributed", err)
@@ -159,7 +160,7 @@ func TestSendRefusesUnknownSession(t *testing.T) {
 // TestHopChain walks a full ping-pong. Depth increases only because each reply
 // is caused by a message the sender actually took delivery of.
 func TestHopChain(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	twoSessions(t, st)
 
 	// A speaks first with nothing behind it, so the chain starts at zero.
@@ -195,7 +196,7 @@ func TestHopChain(t *testing.T) {
 
 // TestCausalRepresentationOverflowNamesItsRemedy rejects corrupt/overflowing state, not legitimate work.
 func TestCausalRepresentationOverflowNamesItsRemedy(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	twoSessions(t, st)
 
 	deep := insertRaw(t, st, "inboxA", MaxHop)
@@ -214,7 +215,7 @@ func TestCausalRepresentationOverflowNamesItsRemedy(t *testing.T) {
 // TestHopResetsAfterUserPrompt is the escape hatch that keeps ordinary work
 // from silting up: once the user speaks, the session's next send starts over.
 func TestHopResetsAfterUserPrompt(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	twoSessions(t, st)
 
 	m0 := mustSend(t, st, SendRequest{Alias: "inboxB", Body: "0", Sender: "A", Human: true})
@@ -236,7 +237,7 @@ func TestHopResetsAfterUserPrompt(t *testing.T) {
 // limit. Reading it as zero would make waiting for retention a way to launder
 // a chain back to the start.
 func TestCausePrunedRejects(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	twoSessions(t, st)
 
 	m0 := mustSend(t, st, SendRequest{Alias: "inboxB", Body: "0", Sender: "A"})
@@ -265,8 +266,8 @@ func TestCausePrunedRejects(t *testing.T) {
 // deepest one becomes the cause. Choosing a shallower one would let the chain
 // regress and the ping-pong guard would never engage.
 func TestBatchCauseInheritance(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "B", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "B", workspace, "")
 	mustSetAlias(t, st, "inboxB", "B")
 
 	shallow := insertRaw(t, st, "inboxB", 1)
@@ -289,8 +290,8 @@ func TestBatchCauseInheritance(t *testing.T) {
 // TestConfirmOutOfOrder rejects a late confirmation from an earlier batch
 // without disturbing the state a later batch already established.
 func TestConfirmOutOfOrder(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "B", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "B", workspace, "")
 	mustSetAlias(t, st, "inboxB", "B")
 
 	early := insertRaw(t, st, "inboxB", 0)
@@ -326,7 +327,7 @@ func TestConfirmOutOfOrder(t *testing.T) {
 // must still become the causal representative. Ordering on depth left the
 // session pinned to the deep message and computing every later send at hop 4.
 func TestNewChainAfterHighHop(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	twoSessions(t, st)
 
 	deep := insertRaw(t, st, "inboxA", MaxHop)
@@ -352,8 +353,8 @@ func TestNewChainAfterHighHop(t *testing.T) {
 // TestStaleConfirmAfterReset: a confirmation claimed before the user spoke must
 // not revive the chain the user just walked away from.
 func TestStaleConfirmAfterReset(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "B", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "B", workspace, "")
 	mustSetAlias(t, st, "inboxB", "B")
 	id := insertRaw(t, st, "inboxB", 1)
 
@@ -385,8 +386,8 @@ func TestStaleConfirmAfterReset(t *testing.T) {
 // message was already written to the recipient, so it must not be redelivered
 // even though it caused nothing.
 func TestStaleEpochConfirmMarksDelivered(t *testing.T) {
-	st, _ := newStore(t)
-	addSession(t, st, "B", workspace, "")
+	st, _ := storetest.Open(t)
+	storetest.AddSession(t, st, "B", workspace, "")
 	mustSetAlias(t, st, "inboxB", "B")
 	id := insertRaw(t, st, "inboxB", 1)
 
@@ -423,7 +424,7 @@ func primeCause(t *testing.T, st *store.Store, session, alias string) {
 }
 
 func TestNoDefaultPerAliasQuota(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	twoSessions(t, st)
 	primeCause(t, st, "A", "inboxA")
 
@@ -439,7 +440,7 @@ func TestNoDefaultPerAliasQuota(t *testing.T) {
 }
 
 func TestNoDefaultSenderQuota(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	twoSessions(t, st)
 	primeCause(t, st, "A", "inboxA")
 
@@ -447,7 +448,7 @@ func TestNoDefaultSenderQuota(t *testing.T) {
 	aliases := make([]string, 0, 4)
 	for i := range 4 {
 		name := fmt.Sprintf("inbox%d", i)
-		addSession(t, st, fmt.Sprintf("R%d", i), workspace, "")
+		storetest.AddSession(t, st, fmt.Sprintf("R%d", i), workspace, "")
 		mustSetAlias(t, st, name, fmt.Sprintf("R%d", i))
 		aliases = append(aliases, name)
 	}
@@ -465,7 +466,7 @@ func TestNoDefaultSenderQuota(t *testing.T) {
 }
 
 func TestNoDefaultUncausedQuota(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	for i := range maxHumanPerWindow {
 		if _, err := Send(t.Context(), st, SendRequest{Alias: "inbox", Body: "x", Human: true}); err != nil {
 			t.Fatalf("human send %d: %v", i+1, err)
@@ -479,7 +480,7 @@ func TestNoDefaultUncausedQuota(t *testing.T) {
 
 // TestUncausedSendsDoNotNeedWindowExpiry: the limit is a rate, not a quota.
 func TestUncausedSendsDoNotNeedWindowExpiry(t *testing.T) {
-	st, fake := newStore(t)
+	st, fake := storetest.Open(t)
 	for range maxHumanPerWindow {
 		if _, err := Send(t.Context(), st, SendRequest{Alias: "inbox", Body: "x", Human: true}); err != nil {
 			t.Fatalf("human send: %v", err)
@@ -496,7 +497,7 @@ func TestUncausedSendsDoNotNeedWindowExpiry(t *testing.T) {
 }
 
 func TestAutomationIdentityEventsAndCausalReply(t *testing.T) {
-	st, _ := newStore(t)
+	st, _ := storetest.Open(t)
 	twoSessions(t, st)
 	req := SendRequest{Alias: "inboxB", Body: "stalled", Automation: "gaebu", Metadata: Metadata{Task: "team", Kind: "failure", EventID: "r1"}}
 	first := mustSend(t, st, req)
@@ -551,7 +552,7 @@ func TestAutomationIdentityEventsAndCausalReply(t *testing.T) {
 func TestAutomationNameBoundaries(t *testing.T) {
 	for _, name := range []string{"a", "z", "0", "9", "._-", strings.Repeat("a", 48)} {
 		t.Run(name, func(t *testing.T) {
-			st, _ := newStore(t)
+			st, _ := storetest.Open(t)
 			if _, err := Send(t.Context(), st, SendRequest{Alias: "inbox", Automation: name, Body: "timer"}); err != nil {
 				t.Fatalf("valid producer %q refused: %v", name, err)
 			}
@@ -559,7 +560,7 @@ func TestAutomationNameBoundaries(t *testing.T) {
 	}
 	for _, name := range []string{"`", "{", "/", ":", "a b", "a\nb", strings.Repeat("a", 49)} {
 		t.Run(name, func(t *testing.T) {
-			st, _ := newStore(t)
+			st, _ := storetest.Open(t)
 			if _, err := Send(t.Context(), st, SendRequest{Alias: "inbox", Automation: name, Body: "timer"}); err == nil {
 				t.Fatalf("invalid producer %q accepted", name)
 			}
