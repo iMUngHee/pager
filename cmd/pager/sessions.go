@@ -177,6 +177,7 @@ func attach(args []string) error {
 func who(args []string) error {
 	fs := flag.NewFlagSet("who", flag.ContinueOnError)
 	all := fs.Bool("all", false, "include historical sessions whose presence is unconfirmed")
+	asJSON := fs.Bool("json", false, "print the sessions as one JSON object")
 	if err := fs.Parse(permute(fs, args)); err != nil {
 		return err
 	}
@@ -188,15 +189,18 @@ func who(args []string) error {
 	}
 	defer st.Close()
 
-	entries, err := registry.Roster(ctx, st, store.DefaultStale, presence.NewProbe(), registry.RosterOptions{All: *all})
+	view, err := registry.Roster(ctx, st, store.DefaultStale, presence.NewProbe(), registry.RosterOptions{All: *all})
 	if err != nil {
 		return err
+	}
+	if *asJSON {
+		return printJSON(newRosterJSON(view))
 	}
 	seen, err := peers.Observed(ctx, st)
 	if err != nil {
 		return err
 	}
-	fmt.Print(registry.FormatRoster(entries, st.Now(), false))
+	fmt.Print(registry.FormatRoster(view, st.Now(), false))
 	fmt.Print(peers.FormatFooter(seen, st.Now()))
 	return nil
 }
@@ -208,6 +212,7 @@ func who(args []string) error {
 func whoami(args []string) error {
 	fs := flag.NewFlagSet("whoami", flag.ContinueOnError)
 	session := fs.String("session", "", "session id to attribute this invocation to")
+	asJSON := fs.Bool("json", false, "print the answer as one JSON object")
 	if err := fs.Parse(permute(fs, args)); err != nil {
 		return err
 	}
@@ -224,6 +229,19 @@ func whoami(args []string) error {
 		return err
 	}
 
+	// The name is separate from the session id because it is the part a person
+	// uses, and because its absence is the symptom worth seeing: a session with
+	// no name is one whose hooks have not run, or whose host was never detected.
+	var name string
+	if ref.Attributed() {
+		if name, err = registry.PrimaryAlias(ctx, st, ref.SessionID); err != nil {
+			return err
+		}
+	}
+	if *asJSON {
+		return printJSON(newWhoamiJSON(ref, name))
+	}
+
 	if ref.Host.Valid() {
 		fmt.Printf("host:    %s pid=%d start=%d\n", ref.Client, ref.Host.Pid, ref.Host.Start)
 	} else {
@@ -234,15 +252,6 @@ func whoami(args []string) error {
 		return nil
 	}
 	fmt.Printf("session: %s (via %s)\n", ref.SessionID, ref.Source)
-
-	// The name is printed separately from the session id because it is the
-	// part a person uses, and because its absence is the symptom worth seeing:
-	// a session with no name is one whose hooks have not run, or whose host
-	// was never detected.
-	name, err := registry.PrimaryAlias(ctx, st, ref.SessionID)
-	if err != nil {
-		return err
-	}
 	if name == "" {
 		fmt.Println("name:    none — it is assigned once a hook runs with the host detected")
 		return nil

@@ -180,7 +180,7 @@ pager send hica "parser is yours"  # send
 pager ls                           # what came to me (including already-read)
 pager ls --waiting                 # only what nobody has picked up — for mid-task checks
 pager ls --expired                 # past the automatic delivery window and still untouched
-pager ls --json                    # whole messages as JSON, for an app
+pager ls --json                    # whole messages as JSON, for an app (also: who, whoami, peer ls, send)
 pager read 12 13                   # mark messages in my inbox as read
 pager inbox                        # every inbox with mail waiting (session-independent)
 pager whoami                       # my session and my name
@@ -270,6 +270,41 @@ is how that contract stays keepable.
   it.
 - **Whether to hide dead inboxes is the consumer's call.** pager only reports:
   a notifier wants to drop them, but an audit wants exactly those.
+
+### Output for programs
+
+An app should read these forms. A test holds each of them; new fields may be
+added, so ignore the ones you do not know.
+
+| Command | Prints |
+| --- | --- |
+| `pager who --json` | One object, below. `--all` works as it does for the table. |
+| `pager whoami --json` | One object, below. |
+| `pager peer ls --json` | An array of `name`, `store`, `pending`, `seq`; `[]` without peers. |
+| `pager ls --json`, `pager send --json` | See [A person's inbox](#a-persons-inbox). |
+| `pager export` | JSONL, in the [archive's format](#retention-and-archive). |
+| `pager relay …` | See [the transport contract](#the-transport-contract). |
+
+A pager older than 0.10 refuses `--json` on the first three with a non-zero
+exit. Names, folders and bodies come from other sessions: they are exact, and
+untrusted text.
+
+`pager who --json` prints `sessions`, latest hook first, and `hidden_unknown`,
+the number of old sessions left out because nothing is known about them.
+
+| Field | Meaning |
+| --- | --- |
+| `name` | What to pass to `pager send`; the session id when it has no name yet. |
+| `session` | The session id. A name can move to another session, this cannot. |
+| `tool`, `root` | The host tool, and the folder the session was recorded in. |
+| `presence` | `available`, `gone` or `unknown`. **Decide on this one.** `gone` is said only when it is proven, and `unknown` is not `gone`. |
+| `host`, `thread` | What `presence` was concluded from, as in the table. A Codex host serves many threads, so its `gone` does not mean the session is. |
+| `last_seen` | RFC 3339, UTC: when a hook last ran, not whether the session is alive. |
+
+`pager whoami --json` prints `session`, `via`, `name` and `client`. `via` says
+how the session was found: `flag`, `env`, `native` or `host`. `client` is the
+detected host tool, or null. With no session the other three are null and the
+exit code is still 0; `name` alone is null until the session has one.
 
 ### A person's inbox
 

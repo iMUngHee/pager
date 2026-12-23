@@ -72,6 +72,14 @@ Each rule ends with what enforces it, or why nothing does.
 - Text that another session wrote is printed through `display`.
   [unchecked: a string does not say where it came from; TestStoredAliasCannotForgeALine and its neighbours cover the outputs that exist]
 
+## Output
+
+- What another program reads has a `--json` form under "Output for programs" in
+  docs/reference.md, and its fields are only ever added to. A table is for
+  people, but apps written before that form still parse `who`, `whoami`,
+  `inbox` and `peer ls`, so their columns and lines stay too.
+  [check: TestJSONFieldsThatAppsRead, TestTextThatAppsRead, TestWhoPrintsTheColumnContract]
+
 ## Cost
 
 - A host that can make pager wait is asked only when its answer can change the

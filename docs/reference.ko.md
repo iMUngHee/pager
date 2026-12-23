@@ -230,6 +230,40 @@ hica   2        unknown
 - 죽은 수신함을 **숨길지는 소비자가 정한다.** pager는 보고만 한다 — 알림은 버리고 싶겠지만
   감사(audit)는 바로 그것들을 보고 싶어 한다.
 
+### 프로그램이 읽는 출력
+
+앱은 아래 형식을 읽으면 된다. 각 형식은 테스트로 고정돼 있다. 필드는 늘어날 수 있으므로
+모르는 필드는 무시한다.
+
+| 명령 | 출력 |
+| --- | --- |
+| `pager who --json` | 객체 하나. 아래에서 설명한다. `--all`은 표에서와 똑같이 동작한다. |
+| `pager whoami --json` | 객체 하나. 아래에서 설명한다. |
+| `pager peer ls --json` | `name`, `store`, `pending`, `seq`를 담은 배열. peer가 없으면 `[]`. |
+| `pager ls --json`, `pager send --json` | [사람의 수신함](#사람의-수신함) 참고. |
+| `pager export` | [아카이브 형식](#보관과-아카이브)의 JSONL. |
+| `pager relay …` | [transport 계약](#transport-계약) 참고. |
+
+0.10보다 오래된 pager는 위의 세 명령에서 `--json`을 거부하고 0이 아닌 코드로 끝난다. 이름,
+폴더, 본문은 다른 세션이 쓴 값이다. 원문 그대로 나오므로 신뢰할 수 없는 텍스트로 다룬다.
+
+`pager who --json`은 최근에 훅이 실행된 순서로 `sessions`를 출력한다. `hidden_unknown`은 상태를
+알 수 없어 목록에서 뺀 오래된 세션 수다.
+
+| 필드 | 뜻 |
+| --- | --- |
+| `name` | `pager send`에 넘길 이름. 아직 이름이 없으면 세션 id. |
+| `session` | 세션 id. 이름은 다른 세션으로 옮겨 갈 수 있지만 id는 바뀌지 않는다. |
+| `tool`, `root` | 호스트 도구와 세션이 기록된 폴더. |
+| `presence` | `available`, `gone`, `unknown` 중 하나. **세션이 살아 있는지는 이 값으로 판단한다.** `gone`은 종료를 확인했을 때만 나오며, `unknown`은 `gone`이 아니다. |
+| `host`, `thread` | `presence`를 판단한 근거. 표에 나오는 값과 같다. Codex 호스트 하나가 여러 thread를 맡으므로 `host`가 `gone`이어도 세션이 끝났다는 뜻은 아니다. |
+| `last_seen` | RFC 3339, UTC. 마지막으로 훅이 실행된 시각이며, 세션이 살아 있는지는 알려 주지 않는다. |
+
+`pager whoami --json`은 `session`, `via`, `name`, `client`를 출력한다. `via`는 세션을 찾은 방법으로
+`flag`, `env`, `native`, `host` 중 하나다. `client`는 감지한 호스트 도구이며 없으면 null이다. 세션을
+찾지 못하면 나머지 세 필드가 null이고 종료 코드는 그대로 0이다. 세션에 아직 이름이 없으면 `name`만
+null이다.
+
 ### 사람의 수신함
 
 앱은 사람에게 수신함을 만들어 줄 수 있다. 세션들은 다른 수신함과 똑같이 여기로 메일을 보낸다.

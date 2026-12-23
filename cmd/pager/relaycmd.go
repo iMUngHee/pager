@@ -21,7 +21,7 @@ import (
 // peerCmd manages the stores this one relays with.
 func peerCmd(args []string) error {
 	if len(args) == 0 {
-		return usageError("usage: pager peer add <name> --store <id> | ls | rm <name> [--force] | rebind <name> --store <id>")
+		return usageError("usage: pager peer add <name> --store <id> | ls [--json] | rm <name> [--force] | rebind <name> --store <id>")
 	}
 	ctx := context.Background()
 	switch args[0] {
@@ -47,8 +47,13 @@ func peerCmd(args []string) error {
 		return nil
 
 	case "ls":
-		if len(args) != 1 {
-			return usageError("usage: pager peer ls")
+		fs := flag.NewFlagSet("peer ls", flag.ContinueOnError)
+		asJSON := fs.Bool("json", false, "print the peers as a JSON array")
+		if err := fs.Parse(permute(fs, args[1:])); err != nil {
+			return usageError(err.Error())
+		}
+		if fs.NArg() != 0 {
+			return usageError("usage: pager peer ls [--json]")
 		}
 		st, err := openStore(ctx)
 		if err != nil {
@@ -58,6 +63,9 @@ func peerCmd(args []string) error {
 		registered, err := peers.List(ctx, st)
 		if err != nil {
 			return err
+		}
+		if *asJSON {
+			return printJSON(newPeersJSON(registered))
 		}
 		if len(registered) == 0 {
 			fmt.Println("no peers — register one with: pager peer add <name> --store <id>")
