@@ -1,0 +1,12 @@
+{
+  "origin_store": "0123456789abcdef0123456789abcdef",
+  "origin_id": 12,
+  "question": "Deploy 1.4.2 to production?\nIt restarts the API.",
+  "decision": "approve",
+  "answer": "네, 18시 이후에요.",
+  "signed_at": 1798092000123,
+  "signed_bytes_hex": "0000000000000011706167657220617070726f76616c20763100000000000000203031323334353637383961626364656630313233343536373839616263646566000000000000000c63275fce218022f7afcfcf375f9aee9c32449cc1714f09654fd7edbe9765172d0000000000000007617070726f76650000000000000018eb84a42c203138ec8b9c20ec9db4ed9b84ec9790ec9a942e000001a2a6a28b7b",
+  "public_key_base64": "BAPMmK47n1AOaY/0b8AOabiraF06WqxBpvq53j7dSnxwWvpkrMnxthvOK3uEwOiwCrZ6vChjmzWF0fM/3VSEmCI=",
+  "fingerprint": "SHA256:U3NIfPUwlL2nSkIWHi0inGDrT4ahbJAesai9YXEr2GQ",
+  "signature_base64": "MEQCIFO6jrc+pW1q5kUZDHh/58o2ieOoTk/Kgx/Q8fSoZmOpAiA9Lo/4iU0iTrXITLMeroDgHPyD3pH6BdGFTN0rB7O2jA=="
+}

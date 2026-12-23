@@ -30,14 +30,14 @@ var layers = []struct {
 }{
 	{name: "base", packages: []string{"internal/clock", "internal/display", "internal/version"}},
 	{name: "store", packages: []string{"internal/store"}, may: []string{"base"}},
-	{name: "host", packages: []string{"internal/codex", "internal/presence", "internal/sessionref", "internal/wake"},
+	{name: "host", packages: []string{"internal/approval", "internal/codex", "internal/presence", "internal/sessionref", "internal/wake"},
 		may: []string{"base"},
 		sideways: []string{
 			"internal/presence -> internal/codex", "internal/presence -> internal/sessionref",
 			"internal/wake -> internal/codex",
 		}},
 	{name: "domain", packages: []string{"internal/registry", "internal/peers", "internal/deliver"},
-		may: []string{"base", "store", "internal/presence", "internal/sessionref"},
+		may: []string{"base", "store", "internal/approval", "internal/presence", "internal/sessionref"},
 		sideways: []string{
 			"internal/deliver -> internal/registry", "internal/deliver -> internal/peers",
 		}},

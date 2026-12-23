@@ -79,6 +79,10 @@ func BodyLines(body string) []string {
 	return strings.Split(lineBreaks.Replace(body), "\n")
 }
 
+// PlainBreaks reports whether "\n" is the only line break in s, so that
+// BodyLines loses nothing of it.
+func PlainBreaks(s string) bool { return lineBreaks.Replace(s) == s }
+
 // Line escapes every control and line-reshaping character in one line of
 // text, with no length cap. It is for a terminal: there, an escape sequence or
 // a backspace can move the cursor and paint a row pager did not write, which a
