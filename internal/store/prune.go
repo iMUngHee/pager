@@ -138,8 +138,11 @@ func (s *Store) acquirePruneGate(ctx context.Context) (string, error) {
 // acquirePrune tries to take the gate, returning a non-empty token when this
 // process won and must perform the prune.
 //
-// Every condition lives inside the UPDATE. Checking them first and updating
-// after would let every hook that observed "24h elapsed" believe it had won.
+// The UPDATE decides, so it carries every condition itself: two hooks that both
+// observed "24h elapsed" must not both believe they won. The SELECT before it
+// asks the same question without the write lock and can only say no. Hooks ask
+// on every event and win once a day, so without it each of them would wait for
+// whoever is writing just to be refused.
 //
 // The exclusion clause keys on lease_token, which both release paths clear, so
 // it means "nobody is pruning right now" — and prune_started_at only decides
@@ -157,18 +160,24 @@ func (s *Store) acquirePrune(ctx context.Context, mode pruneMode) (string, error
 	token := hex.EncodeToString(buf[:])
 
 	now := s.Now()
-	query := `
-		UPDATE meta
-		   SET lease_token = ?, prune_started_at = ?
-		 WHERE key = 'prune'
+	open := ` WHERE key = 'prune'
 		   AND (lease_token IS NULL OR prune_started_at IS NULL OR prune_started_at < ?)`
-	args := []any{token, now, now - pruneLease.Milliseconds()}
+	args := []any{now - pruneLease.Milliseconds()}
 	if mode == pruneScheduled {
-		query += " AND (prune_done_at IS NULL OR prune_done_at < ?)"
+		open += " AND (prune_done_at IS NULL OR prune_done_at < ?)"
 		args = append(args, now-pruneGate.Milliseconds())
 	}
 
-	res, err := s.Exec(ctx, query, args...)
+	var free bool
+	if err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM meta"+open+")", args...).Scan(&free); err != nil {
+		return "", fmt.Errorf("read prune gate: %w", err)
+	}
+	if !free {
+		return "", nil
+	}
+
+	res, err := s.Exec(ctx, "UPDATE meta SET lease_token = ?, prune_started_at = ?"+open,
+		append([]any{token, now}, args...)...)
 	if err != nil {
 		return "", fmt.Errorf("acquire prune gate: %w", err)
 	}

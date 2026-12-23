@@ -200,14 +200,28 @@ INSERT INTO store_identity(singleton, id) VALUES (1, lower(hex(randomblob(16))))
 //
 // EXCLUSIVE is what makes concurrent first-run processes safe: the loser blocks
 // on the write lock until the winner commits, then reads the already-bumped
-// user_version and does nothing. Reading user_version before taking the lock
-// would let both see 0 and both run the DDL.
+// user_version and does nothing.
+//
+// The read before the lock decides only one thing: a database already at
+// schemaVersion has nothing to replay. The version is bumped by the commit that
+// makes the schema match it and is never lowered, so that answer cannot go
+// stale. Any other version is read again under the lock, because two processes
+// can both see 0. Without the early return every command and every hook would
+// queue behind whichever session is writing, just to learn there is no work.
 func migrate(ctx context.Context, db *sql.DB) error {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("migration conn: %w", err)
 	}
 	defer conn.Close() //nolint:errcheck // returning the conn to the pool
+
+	version, err := readUserVersion(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if version == schemaVersion {
+		return nil
+	}
 
 	if _, err := conn.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
 		return fmt.Errorf("acquire exclusive: %w", err)
@@ -219,9 +233,8 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		}
 	}()
 
-	var version int
-	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return fmt.Errorf("read user_version: %w", err)
+	if version, err = readUserVersion(ctx, conn); err != nil {
+		return err
 	}
 	// Out of range is refused rather than replayed. Above schemaVersion a
 	// downgrade cannot know what changed; below zero there is no such version at
@@ -240,6 +253,14 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	}
 	committed = true
 	return nil
+}
+
+func readUserVersion(ctx context.Context, conn *sql.Conn) (int, error) {
+	var version int
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return 0, fmt.Errorf("read user_version: %w", err)
+	}
+	return version, nil
 }
 
 // applyMigrations replays list from the version a database is already at, then

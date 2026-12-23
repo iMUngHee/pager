@@ -846,3 +846,64 @@ func TestDatabasePathURIPunctuation(t *testing.T) {
 		})
 	}
 }
+
+// holdWriteLock takes the database's write lock on a connection of its own, as
+// another session in the middle of a write would, until the test ends.
+func holdWriteLock(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatalf("open writer: %v", err)
+	}
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatalf("writer connection: %v", err)
+	}
+	if _, err := conn.ExecContext(t.Context(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatalf("take write lock: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+		_ = conn.Close()
+		_ = db.Close()
+	})
+}
+
+// Every command and every hook opens the store, so an open that needs the write
+// lock makes `pager who` wait for whoever is writing.
+func TestOpeningACurrentDatabaseNeedsNoWriteLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "msg.db")
+	first, err := Open(t.Context(), path, clock.System{})
+	if err != nil {
+		t.Fatalf("create database: %v", err)
+	}
+	defer first.Close()
+	holdWriteLock(t, path)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	st, err := Open(ctx, path, clock.System{})
+	if err != nil {
+		t.Fatalf("Open while another connection writes: %v", err)
+	}
+	defer st.Close()
+	if _, err := st.ID(ctx); err != nil {
+		t.Fatalf("read while another connection writes: %v", err)
+	}
+}
+
+// The gate is asked on every hook and wins once a day. The other calls must not
+// take the write lock to learn that they lost.
+func TestAClosedPruneGateNeedsNoWriteLock(t *testing.T) {
+	st, _ := newStore(t)
+	if res, err := st.PruneOpportunistic(t.Context(), DefaultRetention); err != nil || !res.Ran {
+		t.Fatalf("first prune: %+v, %v", res, err)
+	}
+	holdWriteLock(t, st.path)
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if res, err := st.PruneOpportunistic(ctx, DefaultRetention); err != nil || res.Ran {
+		t.Fatalf("prune inside the interval = %+v, %v; want it to skip without the lock", res, err)
+	}
+}
