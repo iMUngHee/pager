@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/iMUngHee/pager/internal/display"
 )
 
 // Metadata carries cooperative work signals. Unknown activity is deliberately
@@ -131,7 +133,12 @@ func checkBreaker(ctx context.Context, c *sql.Conn, now int64, req SendRequest, 
 
 // RelayVersion is the lowest version that preserves this message on the wire.
 // Admission and encoding must agree, or one unreadable row can block a link.
-func (m Metadata) RelayVersion(hop int) int {
+// A signature needs 3: a receiver that dropped it would deliver the person's
+// decision as an ordinary message.
+func (m Metadata) RelayVersion(hop int, signed bool) int {
+	if signed {
+		return 3
+	}
 	if hop > 3 || m.Task != "" || m.EventID != "" || m.Progress != "" ||
 		(m.Kind != "" && m.Kind != "update") || (m.Activity != "" && m.Activity != "unknown") {
 		return 2
@@ -140,4 +147,4 @@ func (m Metadata) RelayVersion(hop int) int {
 }
 
 // PauseSummary is shared by send receipts and mailbox displays.
-func PauseSummary(note string) string { return "note: " + strings.TrimSpace(note) }
+func PauseSummary(note string) string { return "note: " + display.Line(strings.TrimSpace(note)) }

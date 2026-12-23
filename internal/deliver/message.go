@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 
+	"github.com/iMUngHee/pager/internal/approval"
 	"github.com/iMUngHee/pager/internal/registry"
 )
 
@@ -26,6 +27,10 @@ type message struct {
 	srcPeer, srcStore string
 	srcID             int64
 	srcFrom           string
+
+	approvalWanted bool
+	reply          Reply
+	verdict        Verdict
 }
 
 // insert is the only statement that writes a new message.
@@ -33,13 +38,17 @@ func insert(ctx context.Context, c *sql.Conn, m message) (int64, error) {
 	res, err := c.ExecContext(ctx, `
 		INSERT INTO messages(alias, sender_session, sender_label, body, hop, origin, cause_id, created_at,
 		                     task, event_kind, activity, progress, event_id, recipient_session, automation,
-		                     dst_peer, dst_link, dst_seq, src_peer, src_store, src_id, src_from)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                     dst_peer, dst_link, dst_seq, src_peer, src_store, src_id, src_from,
+		                     approval_wanted, reply_store, reply_id, decision, signed_at, signature,
+		                     approval, approval_note)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.alias, orNull(m.senderSession), m.label, m.body, m.hop, m.origin, orNull(m.cause), m.createdAt,
 		m.metadata.Task, m.metadata.Kind, m.metadata.Activity, m.metadata.Progress, orNull(m.metadata.EventID),
 		orNull(m.recipientSession), m.automation,
 		orNull(m.dstPeer), orNull(m.dstLink), orNull(m.dstSeq),
-		orNull(m.srcPeer), orNull(m.srcStore), orNull(m.srcID), orNull(m.srcFrom))
+		orNull(m.srcPeer), orNull(m.srcStore), orNull(m.srcID), orNull(m.srcFrom),
+		m.approvalWanted, orNull(m.reply.Store), orNull(m.reply.ID), orNull(string(m.reply.Decision)),
+		orNull(m.reply.SignedAt), m.reply.signature(), orNull(string(m.verdict.State)), orNull(m.verdict.Reason))
 	if err != nil {
 		return 0, fmt.Errorf("insert message: %w", err)
 	}
@@ -72,17 +81,25 @@ type Imported struct {
 	OriginStore string
 	OriginID    int64
 	From        string // the sender's reply name there, "" for none
+
+	ApprovalWanted bool
+	Reply          Reply // checked
+	// Keys judges a signed answer. Ask it once before the transaction begins:
+	// what it reads must not hold up every other writer.
+	Keys approval.Source
 }
 
 // Import stores a relayed message on the caller's write transaction. It starts
 // a chain here: its hop is trace data from a causal state this store cannot see.
-func Import(ctx context.Context, c *sql.Conn, now int64, m Imported) error {
-	_, err := insert(ctx, c, message{
+// The verdict is what this store makes of an answer to one of its questions.
+func Import(ctx context.Context, c *sql.Conn, now int64, m Imported) (Verdict, error) {
+	_, verdict, err := receive(ctx, c, message{
 		alias: m.Alias, recipientSession: m.Recipient, label: m.Label, body: m.Body,
 		hop: m.Hop, origin: OriginHuman, createdAt: now, metadata: m.Metadata,
 		srcPeer: m.Peer, srcStore: m.OriginStore, srcID: m.OriginID, srcFrom: m.From,
-	})
-	return err
+		approvalWanted: m.ApprovalWanted, reply: m.Reply,
+	}, m.Keys)
+	return verdict, err
 }
 
 // Bounced is who a bounce was written to. Alias is "" when there was nobody to

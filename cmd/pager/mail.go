@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/iMUngHee/pager/internal/approval"
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/dispatch"
 	"github.com/iMUngHee/pager/internal/display"
@@ -34,6 +35,11 @@ func send(args []string) error {
 	progress := fs.String("progress", "", "real tool/test/artifact checkpoint, not a per-message counter")
 	event := fs.String("event", "", "stable event ID for retry idempotency")
 	expect := fs.String("expect-session", "", "send only if this session still holds the name; otherwise store nothing and exit 4")
+	ask := fs.Bool("ask-approval", false, "ask the person for a signed answer; needs a session")
+	inReplyTo := fs.String("in-reply-to", "", "the question this answers, as <origin_store>/<origin_id>")
+	decision := fs.String("decision", "", "approve or decline; with --signed-at and --signature")
+	signedAt := fs.Int64("signed-at", 0, "when the answer was signed, in Unix milliseconds")
+	signature := fs.String("signature", "", "the person's signature over the answer, in base64")
 	asJSON := fs.Bool("json", false, "print the result as one JSON object")
 	if err := fs.Parse(permute(fs, args)); err != nil {
 		return err
@@ -42,6 +48,10 @@ func send(args []string) error {
 		return errors.New("usage: pager send <target> <body>")
 	}
 	target, body := fs.Arg(0), strings.Join(fs.Args()[1:], " ")
+	reply, err := parseReply(*inReplyTo, *decision, *signedAt, *signature)
+	if err != nil {
+		return err
+	}
 
 	ctx := context.Background()
 	st, err := openStore(ctx)
@@ -84,7 +94,7 @@ func send(args []string) error {
 	res, err := dispatch.Send(ctx, st, dispatch.Request{
 		Metadata: deliver.Metadata{Task: *task, Kind: *kind, Activity: *activity, Progress: *progress, EventID: *event},
 		Target:   target, Body: body, Sender: sender, Label: *label, Human: *human, Automation: *automation,
-		ExpectSession: *expect,
+		ExpectSession: *expect, ApprovalWanted: *ask, Reply: reply, Keys: approvalKeys,
 	})
 	if res.Sent.ID != 0 { // stored, even if reporting on it failed
 		if *asJSON {
@@ -96,6 +106,31 @@ func send(args []string) error {
 		}
 	}
 	return err
+}
+
+// parseReply reads the flags that tie an answer to its question. Whether they
+// belong together is deliver's to say.
+func parseReply(question, decision string, signedAt int64, signature string) (deliver.Reply, error) {
+	r := deliver.Reply{SignedAt: signedAt}
+	var err error
+	if question != "" {
+		store, id, _ := strings.Cut(question, "/")
+		r.Store = store
+		if r.ID, err = strconv.ParseInt(id, 10, 64); err != nil {
+			return r, fmt.Errorf("--in-reply-to %q is not <origin_store>/<origin_id>", question)
+		}
+	}
+	if decision != "" {
+		if r.Decision, err = approval.ParseDecision(decision); err != nil {
+			return r, err
+		}
+	}
+	if signature != "" {
+		if r.Signature, err = approval.ParseSignature(signature); err != nil {
+			return r, err
+		}
+	}
+	return r, nil
 }
 
 // list shows what is addressed to this session.

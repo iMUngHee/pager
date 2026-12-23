@@ -28,7 +28,13 @@ type Listed struct {
 	SenderSession string
 	// ReplyTo is a target that reaches the sender now — an alias, or name@peer —
 	// or "" when nothing does.
-	ReplyTo   string
+	ReplyTo string
+	// ApprovalWanted asks this inbox for a signed answer.
+	ApprovalWanted bool
+	// Reply names the question this message answers, if any.
+	Reply Reply
+	// Answer says what that is worth as an approval.
+	Answer    Answer
 	Body      string
 	Hop       int
 	CreatedAt int64
@@ -144,8 +150,10 @@ func List(ctx context.Context, st *store.Store, session string, f Filter, lim Li
 		            THEN COALESCE((SELECT alias FROM aliases WHERE session_id = m.sender_session
 		                            ` + registry.PrimaryAliasOrder + ` LIMIT 1), '')
 		            ELSE COALESCE((SELECT m.src_from || '@' || name FROM peers WHERE name = m.src_peer), '')
-		       END
+		       END,
+		       ` + answerColumns + `
 		  FROM messages m JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
+		       ` + answerJoin + `
 		 WHERE a.session_id = ?`
 	args := []any{windowStart, session}
 	switch f {
@@ -166,11 +174,13 @@ func List(ctx context.Context, st *store.Store, session string, f Filter, lim Li
 	var out []Listed
 	for rows.Next() {
 		var l Listed
-		if err := rows.Scan(&l.ID, &l.Alias, &l.Sender, &l.SrcPeer, &l.SrcFrom, &l.Body, &l.Hop, &l.CreatedAt,
+		var a answerScan
+		if err := rows.Scan(append([]any{&l.ID, &l.Alias, &l.Sender, &l.SrcPeer, &l.SrcFrom, &l.Body, &l.Hop, &l.CreatedAt,
 			&l.Delivered, &l.Seen, &l.Expired, &l.Task, &l.Kind, &l.Activity, &l.Progress, &l.EventID, &l.PauseReason,
-			&l.OriginStore, &l.OriginID, &l.SenderSession, &l.ReplyTo); err != nil {
+			&l.OriginStore, &l.OriginID, &l.SenderSession, &l.ReplyTo}, a.dest()...)...); err != nil {
 			return nil, fmt.Errorf("list messages: %w", err)
 		}
+		l.ApprovalWanted, l.Reply, l.Answer = a.wanted, a.answer.reply, a.of(l.ID, l.Body, session)
 		out = append(out, l)
 	}
 	return out, rows.Err()

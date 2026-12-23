@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iMUngHee/pager/internal/approval"
 	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/dispatch"
@@ -72,7 +73,9 @@ type output struct {
 // before confirming, so a crash in between leaves the messages claimed but
 // unconfirmed and they are retried once the lease lapses — the alternative,
 // confirming first, would lose them outright.
-func Run(ctx context.Context, event string, stdin io.Reader, stdout io.Writer) {
+//
+// keys judges the answers it delivers.
+func Run(ctx context.Context, event string, stdin io.Reader, stdout io.Writer, keys approval.Source) {
 	in, ok := parse(stdin)
 	if !ok {
 		return
@@ -163,7 +166,7 @@ func Run(ctx context.Context, event string, stdin io.Reader, stdout io.Writer) {
 		}
 	}
 
-	text := collect(ctx, st, in.SessionID, event)
+	text := collect(ctx, st, in.SessionID, event, keys)
 	// The introduction goes first: it explains the name that the messages
 	// below it are addressed to.
 	if named {
@@ -205,10 +208,10 @@ type injection struct {
 // a Stop hook continues the conversation, so emitting a hint there would spend
 // an agent turn to deliver nothing — the session would wake up, read a
 // suggestion about an inbox, and have no message to act on.
-func collect(ctx context.Context, st *store.Store, session, event string) injection {
+func collect(ctx context.Context, st *store.Store, session, event string, keys approval.Source) injection {
 	var out injection
 
-	batch, err := deliver.CollectBatch(ctx, st, session, deliver.LimitsFromEnv())
+	batch, err := deliver.CollectBatch(ctx, st, session, deliver.LimitsFromEnv(), keys)
 	if err == nil && !batch.Empty() {
 		out.body = deliver.Render(batch)
 		out.token = batch.Token

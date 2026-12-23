@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iMUngHee/pager/internal/approval"
 	"github.com/iMUngHee/pager/internal/store"
 )
 
@@ -88,6 +89,9 @@ type Pending struct {
 	// delivered whole. The recipient is told, so a cut never reads as the
 	// whole message.
 	OriginalRunes int
+	// answer is judged by CollectBatch, before truncation, into Verdict.
+	answer  Answer
+	Verdict Verdict
 }
 
 // Batch is what one hook run will write out.
@@ -112,10 +116,17 @@ func (b Batch) Empty() bool { return len(b.Messages) == 0 }
 // and only those are claimed. Claiming first and discarding the overflow would
 // leave the discarded messages held by a lease nobody intends to honour, so
 // they would reach no one until it expired.
-func CollectBatch(ctx context.Context, st *store.Store, session string, lim Limits) (Batch, error) {
+//
+// Answers are judged here, with keys, before the budget is spent: the line about
+// one is part of what has to fit.
+func CollectBatch(ctx context.Context, st *store.Store, session string, lim Limits, keys approval.Source) (Batch, error) {
 	candidates, expired, err := Candidates(ctx, st, session, lim)
 	if err != nil {
 		return Batch{}, err
+	}
+	keys = approval.Once(keys)
+	for i, c := range candidates[:min(len(candidates), lim.MaxBatch)] {
+		candidates[i].Verdict = c.answer.Verdict(keys)
 	}
 
 	chosen, held := selectWithinBudget(candidates, expired, lim)
@@ -148,8 +159,10 @@ func Candidates(ctx context.Context, st *store.Store, session string, lim Limits
 
 	rows, err := st.QueryContext(ctx, `
 		SELECT m.id, COALESCE(m.sender_label, ''), m.body, m.hop, m.created_at,
-		       COALESCE(m.src_peer, ''), COALESCE(m.src_from, ''),m.event_kind,m.wake_note
+		       COALESCE(m.src_peer, ''), COALESCE(m.src_from, ''),m.event_kind,m.wake_note,
+		       `+answerColumns+`
 		  FROM messages m JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
+		       `+answerJoin+`
 		 WHERE a.session_id = ?
 		   AND m.delivered_at IS NULL
 		   AND m.created_at >= ?
@@ -163,9 +176,12 @@ func Candidates(ctx context.Context, st *store.Store, session string, lim Limits
 	var out []Pending
 	for rows.Next() {
 		var p Pending
-		if err := rows.Scan(&p.ID, &p.Sender, &p.Body, &p.Hop, &p.CreatedAt, &p.SrcPeer, &p.SrcFrom, &p.Kind, &p.PauseReason); err != nil {
+		var a answerScan
+		if err := rows.Scan(append([]any{&p.ID, &p.Sender, &p.Body, &p.Hop, &p.CreatedAt, &p.SrcPeer, &p.SrcFrom, &p.Kind, &p.PauseReason},
+			a.dest()...)...); err != nil {
 			return nil, 0, fmt.Errorf("list candidates: %w", err)
 		}
+		p.answer = a.of(p.ID, p.Body, session)
 		out = append(out, p)
 	}
 	if err := rows.Err(); err != nil {

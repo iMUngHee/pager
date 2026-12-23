@@ -131,7 +131,8 @@ func RenderOrphanHint(orphans []Orphan) string {
 	sb.WriteString("pager: an inbox in this workspace is offline with mail waiting.\n")
 	for _, o := range orphans {
 		name := display.Line(o.Alias)
-		fmt.Fprintf(&sb, "  %s — %s undelivered. To take it over: pager claim %s\n",
+		// A name is whatever the store holds, so it does not begin the line.
+		fmt.Fprintf(&sb, "  inbox %s — %s undelivered. To take it over: pager claim %s\n",
 			name, display.Count(o.Pending, "message"), name)
 	}
 	return sb.String()

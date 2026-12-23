@@ -290,8 +290,11 @@ func TestRelayVersionUsesTheLowestReadableFormat(t *testing.T) {
 		{Metadata{Activity: "idle"}, 0, 2},
 		{Metadata{Progress: "done"}, 0, 2},
 	} {
-		if got := tc.meta.RelayVersion(tc.hop); got != tc.want {
+		if got := tc.meta.RelayVersion(tc.hop, false); got != tc.want {
 			t.Errorf("%+v hop %d: v%d, want v%d", tc.meta, tc.hop, got, tc.want)
 		}
+	}
+	if got := (Metadata{}).RelayVersion(0, true); got != 3 {
+		t.Errorf("a signed answer: v%d, want v3", got)
 	}
 }

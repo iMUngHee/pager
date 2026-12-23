@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/iMUngHee/pager/internal/approval"
 	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/peers"
 	"github.com/iMUngHee/pager/internal/store"
@@ -76,6 +77,12 @@ type SendRequest struct {
 	// reading a message and answering it stores nothing. Once stored, the
 	// message belongs to the name like any other and follows a later claim.
 	ExpectSession string
+	// ApprovalWanted asks the recipient for a signed answer.
+	ApprovalWanted bool
+	// Reply names the question this answers, if any.
+	Reply Reply
+	// Keys judges a signed answer to a question of this store.
+	Keys approval.Source
 }
 
 // Sent reports what was written.
@@ -87,6 +94,8 @@ type Sent struct {
 	ID          int64
 	Hop         int
 	Origin      string
+	// Verdict is what this store made of a local answer when it arrived.
+	Verdict Verdict
 }
 
 // Send stores a validated message, its causal attribution and the optional
@@ -134,15 +143,28 @@ func Send(ctx context.Context, st *store.Store, req SendRequest) (Sent, error) {
 	if err != nil {
 		return Sent{}, err
 	}
+	if err := req.checkApproval(); err != nil {
+		return Sent{}, fmt.Errorf("send: %w", err)
+	}
+	keys := approval.Once(req.Keys)
+	if req.Reply.Signed() && req.Peer == "" {
+		_, _ = keys() // read the file before the write lock; the error is remembered
+	}
 	var out Sent
 	err = st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
 		if req.EventID != "" {
 			var body, kind, progress, activity string
+			var wanted bool
+			var reply Reply
 			err := c.QueryRowContext(ctx, `SELECT id,hop,origin,wake_note,body,event_kind,progress,activity,
-              delivered_at IS NOT NULL OR listed_at IS NOT NULL FROM messages
-              WHERE automation=? AND COALESCE(sender_session,'')=? AND alias=? AND task=? AND event_id=? AND src_peer IS NULL`, req.Automation, req.Sender, req.Alias, req.Task, req.EventID).Scan(&out.ID, &out.Hop, &out.Origin, &out.PauseReason, &body, &kind, &progress, &activity, &out.AlreadyRead)
+              delivered_at IS NOT NULL OR listed_at IS NOT NULL,
+              approval_wanted, COALESCE(reply_store,''), COALESCE(reply_id,0), COALESCE(decision,''),
+              COALESCE(signed_at,0), signature, COALESCE(approval,''), COALESCE(approval_note,'') FROM messages
+              WHERE automation=? AND COALESCE(sender_session,'')=? AND alias=? AND task=? AND event_id=? AND src_peer IS NULL`, req.Automation, req.Sender, req.Alias, req.Task, req.EventID).Scan(&out.ID, &out.Hop, &out.Origin, &out.PauseReason, &body, &kind, &progress, &activity, &out.AlreadyRead,
+				&wanted, &reply.Store, &reply.ID, &reply.Decision, &reply.SignedAt, &reply.Signature, &out.Verdict.State, &out.Verdict.Reason)
 			if err == nil {
-				if body != req.Body || kind != req.Kind || progress != req.Progress || activity != req.Activity {
+				if body != req.Body || kind != req.Kind || progress != req.Progress || activity != req.Activity ||
+					wanted != req.ApprovalWanted || !reply.equal(req.Reply) {
 					return fmt.Errorf("event_id %q was already used with different content", req.EventID)
 				}
 				out.Existing = true
@@ -174,20 +196,21 @@ func Send(ctx context.Context, st *store.Store, req SendRequest) (Sent, error) {
 			alias: req.Alias, senderSession: req.Sender, label: req.Label, body: req.Body,
 			hop: hop, origin: origin, cause: cause, createdAt: st.Now(),
 			metadata: req.Metadata, recipientSession: recipient, automation: req.Automation,
+			approvalWanted: req.ApprovalWanted, reply: req.Reply,
 		}
 		// Taken last only so that nothing above does the work for nothing: any
 		// refusal, before or after, rolls the number back with everything else.
 		if req.Peer != "" {
 			m.dstPeer = req.Peer
-			if m.dstLink, m.dstSeq, err = peers.NextSeq(ctx, c, req.Peer, req.Metadata.RelayVersion(hop)); err != nil {
+			if m.dstLink, m.dstSeq, err = peers.NextSeq(ctx, c, req.Peer, req.Metadata.RelayVersion(hop, req.Reply.Signed())); err != nil {
 				return err
 			}
 		}
-		id, err := insert(ctx, c, m)
+		id, verdict, err := receive(ctx, c, m, keys)
 		if err != nil {
 			return err
 		}
-		out = Sent{ID: id, Hop: hop, Origin: origin}
+		out = Sent{ID: id, Hop: hop, Origin: origin, Verdict: verdict}
 		out.PauseReason, err = checkBreaker(ctx, c, st.Now(), req, recipient)
 		if err != nil {
 			out.PauseReason = ""

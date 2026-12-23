@@ -266,11 +266,11 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 		if metaErr != nil {
 			return reject(metaErr.Error())
 		}
-		if rec.V < meta.RelayVersion(rec.Hop) {
+		if rec.V < meta.RelayVersion(rec.Hop, false) {
 			return reject("extended event metadata or hop depth requires protocol v2")
 		}
 		label := display.Label(rec.Label)
-		if err := deliver.Import(ctx, c, now, deliver.Imported{
+		if _, err := deliver.Import(ctx, c, now, deliver.Imported{
 			Metadata: meta, Alias: target, Recipient: holder, Label: label, Body: rec.Body, Hop: rec.Hop,
 			Peer: peer, OriginStore: rec.Origin.Store, OriginID: rec.Origin.ID, From: normalizeFrom(rec.From),
 		}); err != nil {

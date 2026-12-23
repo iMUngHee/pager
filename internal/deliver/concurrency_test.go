@@ -131,7 +131,7 @@ func TestConcurrentCollectBatch(t *testing.T) {
 	for r := range runners {
 		wg.Go(func() {
 			<-start
-			batches[r], errs[r] = CollectBatch(context.Background(), st, "B", lim)
+			batches[r], errs[r] = CollectBatch(context.Background(), st, "B", lim, nil)
 		})
 	}
 	close(start)

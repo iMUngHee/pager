@@ -84,12 +84,25 @@ type Record struct {
 	RecipientSession *string `json:"recipient_session,omitempty"`
 	WakeNote         string  `json:"wake_note,omitempty"`
 	Automation       string  `json:"automation,omitempty"`
+	// Approvals: what was asked, what was signed, and what the store made of it
+	// when the answer arrived. That last part is a record, not proof: whoever
+	// edits the store edits it too.
+	ApprovalWanted bool    `json:"approval_wanted,omitempty"`
+	ReplyStore     *string `json:"reply_store,omitempty"`
+	ReplyID        *int64  `json:"reply_id,omitempty"`
+	Decision       *string `json:"decision,omitempty"`
+	SignedAt       *string `json:"signed_at,omitempty"`
+	Signature      []byte  `json:"signature,omitempty"`
+	Approval       *string `json:"approval,omitempty"`
+	ApprovalNote   *string `json:"approval_note,omitempty"`
+	DecidedBy      *int64  `json:"decided_by,omitempty"`
 }
 
 // recordColumns is the SELECT list Record scans, in Record's own order.
 const recordColumns = `id, created_at, alias, sender_session, sender_label,
 	origin, cause_id, hop, delivered_at, delivery_seq, listed_at,
-	src_peer, src_store, src_id, src_from, dst_peer, dst_link, dst_seq, relayed_at, relay_result, body,task,event_kind,activity,progress,event_id,recipient_session,wake_note,automation`
+	src_peer, src_store, src_id, src_from, dst_peer, dst_link, dst_seq, relayed_at, relay_result, body,task,event_kind,activity,progress,event_id,recipient_session,wake_note,automation,
+	approval_wanted, reply_store, reply_id, decision, signed_at, signature, approval, approval_note, decided_by`
 
 // archivePath is where a database's archive lives.
 func archivePath(dbPath string) string {
@@ -252,14 +265,24 @@ func eachRecord(rows *sql.Rows, fn func(Record) error) error {
 			relayed            sql.NullInt64
 			result             sql.NullString
 			eventID, recipient sql.NullString
+
+			replyStore, decision, approval, note sql.NullString
+			replyID, signedAt, decidedBy         sql.NullInt64
 		)
 		if err := rows.Scan(&r.ID, &created, &r.Alias, &sender, &r.SenderLabel,
 			&r.Origin, &cause, &r.Hop, &delivered, &seq, &listed,
 			&srcPeer, &srcStore, &srcID, &srcFrom, &dstPeer, &dstLink, &dstSeq, &relayed, &result,
-			&r.Body, &r.Task, &r.EventKind, &r.Activity, &r.Progress, &eventID, &recipient, &r.WakeNote, &r.Automation); err != nil {
+			&r.Body, &r.Task, &r.EventKind, &r.Activity, &r.Progress, &eventID, &recipient, &r.WakeNote, &r.Automation,
+			&r.ApprovalWanted, &replyStore, &replyID, &decision, &signedAt, &r.Signature, &approval, &note, &decidedBy); err != nil {
 			return fmt.Errorf("scan message: %w", err)
 		}
 		r.EventID, r.RecipientSession = nullString(eventID), nullString(recipient)
+		r.ReplyStore, r.ReplyID, r.Decision = nullString(replyStore), nullInt(replyID), nullString(decision)
+		r.Approval, r.ApprovalNote, r.DecidedBy = nullString(approval), nullString(note), nullInt(decidedBy)
+		if signedAt.Valid {
+			stamp := archiveStamp(signedAt.Int64)
+			r.SignedAt = &stamp
+		}
 		if r.EventKind == "update" {
 			r.EventKind = ""
 		}

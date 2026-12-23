@@ -68,7 +68,7 @@ func queue(t *testing.T, st *store.Store, alias, sender, body string) int64 {
 func run(t *testing.T, event, payload string) string {
 	t.Helper()
 	var out bytes.Buffer
-	Run(context.Background(), event, strings.NewReader(payload), &out)
+	Run(context.Background(), event, strings.NewReader(payload), &out, nil)
 	return out.String()
 }
 

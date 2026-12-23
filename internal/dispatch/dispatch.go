@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/iMUngHee/pager/internal/approval"
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/presence"
@@ -32,6 +33,10 @@ type Request struct {
 	// ExpectSession is deliver.SendRequest's: the session that must still hold
 	// the target, or "" when any holder will do.
 	ExpectSession string
+	// ApprovalWanted, Reply and Keys are deliver.SendRequest's.
+	ApprovalWanted bool
+	Reply          deliver.Reply
+	Keys           approval.Source
 }
 
 // Result is what was written and what the sender should be told about it.
@@ -89,6 +94,7 @@ func send(ctx context.Context, st *store.Store, req Request, on hosts) (Result, 
 	msg := deliver.SendRequest{
 		Metadata: req.Metadata, Body: req.Body, Sender: req.Sender, Label: label,
 		Human: req.Human, Automation: req.Automation, ExpectSession: req.ExpectSession,
+		ApprovalWanted: req.ApprovalWanted, Reply: req.Reply, Keys: req.Keys,
 	}
 
 	if addr.Remote() {
@@ -119,8 +125,11 @@ func send(ctx context.Context, st *store.Store, req Request, on hosts) (Result, 
 		return Result{}, err
 	}
 	res := Result{Sent: sent, Address: found.Alias}
+	if line := sent.Verdict.Line(false); line != "" {
+		res.Lines = append(res.Lines, "on arrival, "+line)
+	}
 	if sent.Warning != "" {
-		res.Lines = append(res.Lines, "note: "+sent.Warning)
+		res.Lines = append(res.Lines, "note: "+display.Line(sent.Warning))
 	}
 	if sent.PauseReason != "" {
 		res.Lines = append(res.Lines, deliver.PauseSummary(sent.PauseReason)+"; report the pause to your operator rather than retrying")

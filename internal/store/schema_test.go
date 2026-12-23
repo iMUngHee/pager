@@ -178,6 +178,7 @@ func TestMigrationsAreAppendOnly(t *testing.T) {
 		"fe335b8d5e1f59edc959e1b0ef5298ed89443319ef744f157616b241929b1725", // 4 -> 5 (cooperative loop metadata)
 		"f27e063288162bd490904f2b0f1ea90a5329ba6e64582c7ee4d899f1058d186b", // 5 -> 6 (automation identity)
 		"303d81bf64b6b75f6e61384d23100ded0ed9bacbab248d2a124719f92bff39ab", // 6 -> 7 (peer relay version)
+		"4a06c4abf8f732f73648290016fc68105c7ffc124697031065b6cca978fe67f1", // 7 -> 8 (approvals)
 	}
 	if len(want) != len(migrations) {
 		t.Fatalf("%d migrations but %d digests — append the new entry's digest", len(migrations), len(want))

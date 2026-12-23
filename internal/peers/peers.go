@@ -64,9 +64,9 @@ func NormalizeName(name string) (string, error) {
 	return n, nil
 }
 
-// validStoreID reports whether id has the shape of a store id: 32 lowercase
+// ValidStoreID reports whether id has the shape of a store id: 32 lowercase
 // hex digits, as the relay migration generates them.
-func validStoreID(id string) bool {
+func ValidStoreID(id string) bool {
 	if len(id) != 32 {
 		return false
 	}
@@ -153,7 +153,7 @@ func Add(ctx context.Context, st *store.Store, name, storeID string) (Peer, erro
 		return Peer{}, err
 	}
 	storeID = strings.ToLower(strings.TrimSpace(storeID))
-	if !validStoreID(storeID) {
+	if !ValidStoreID(storeID) {
 		return Peer{}, fmt.Errorf("store id %q is not 32 hex digits — copy it from `pager relay id` on that store", storeID)
 	}
 	link, err := newLinkID()
@@ -292,7 +292,7 @@ func Rebind(ctx context.Context, st *store.Store, name, storeID string) (Peer, e
 		return Peer{}, err
 	}
 	storeID = strings.ToLower(strings.TrimSpace(storeID))
-	if !validStoreID(storeID) {
+	if !ValidStoreID(storeID) {
 		return Peer{}, fmt.Errorf("store id %q is not 32 hex digits — copy it from `pager relay id` on that store", storeID)
 	}
 	link, err := newLinkID()

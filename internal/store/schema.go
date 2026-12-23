@@ -47,6 +47,17 @@ DROP INDEX messages_event;
 CREATE UNIQUE INDEX messages_event ON messages(automation, COALESCE(sender_session, ''), alias, task, event_id)
   WHERE event_id IS NOT NULL AND src_peer IS NULL;`, // 5 -> 6
 	`ALTER TABLE peers ADD COLUMN max_v INTEGER NOT NULL DEFAULT 0 CHECK (max_v >= 0)`, // 6 -> 7
+	// decided_by names an answer without a foreign key: a decided question keeps
+	// saying so after prune has taken the answer away.
+	`ALTER TABLE messages ADD COLUMN approval_wanted INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN reply_store TEXT;
+ALTER TABLE messages ADD COLUMN reply_id INTEGER;
+ALTER TABLE messages ADD COLUMN decision TEXT;
+ALTER TABLE messages ADD COLUMN signed_at INTEGER;
+ALTER TABLE messages ADD COLUMN signature BLOB;
+ALTER TABLE messages ADD COLUMN approval TEXT;
+ALTER TABLE messages ADD COLUMN approval_note TEXT;
+ALTER TABLE messages ADD COLUMN decided_by INTEGER;`, // 7 -> 8
 }
 
 // schemaVersion is the user_version this binary expects. len of an array is a

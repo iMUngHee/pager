@@ -33,13 +33,14 @@ type command struct {
 }
 
 var commands = []command{
-	{"send", "<target> <body> [--human | --automation <name>] [--session <id>] [--label <name>] [--expect-session <id>] [--json]", "Leave a message for another session", send},
+	{"send", "<target> <body> [--human | --automation <name>] [--session <id>] [--label <name>] [--expect-session <id>] [--ask-approval] [--in-reply-to <store>/<id> [--decision approve|decline --signed-at <ms> --signature <base64>]] [--json]", "Leave a message for another session", send},
 	{"attach", "[--session <id>] [--tool <tool>] [--root <dir>] [--pm-ref <ref>]", "Register this session as a delivery target", attach},
 	{"alias", "<name> [--session <id>]", "Point a short name at a session", alias},
 	{"claim", "<name> [--session <id>] [--allow-unknown]", "Take over an unheld or proven-gone inbox", claim},
 	{"ls", "[--waiting] [--expired] [--json] [--session <id>]", "List messages addressed to this session", list},
 	{"read", "<id>... [--undo] [--session <id>]", "Mark messages in this session's inbox as read, or as unread again", read},
 	{"wait", "--after <id> [--timeout d] [--session <id>]", "Wait until new mail comes to this session, for an app", waitCmd},
+	{"approval", "", "Show whose signed answers count as an approval on this machine", approvalCmd},
 	{"inbox", "", "List every inbox with mail waiting in it", inbox},
 	{"who", "[--all] [--json]", "List recent or runtime-confirmed sessions; --all includes history", who},
 	{"whoami", "[--session <id>] [--json]", "Show the session this invocation resolves to", whoami},

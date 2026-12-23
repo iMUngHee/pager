@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/iMUngHee/pager/internal/approval"
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/dispatch"
 	"github.com/iMUngHee/pager/internal/peers"
@@ -27,10 +28,23 @@ type listedJSON struct {
 	ReplyTo      *string `json:"reply_to"`
 	ReplySession *string `json:"reply_session"`
 	Body         string  `json:"body"`
+	// What follows is null for mail that has nothing to do with an approval.
+	ApprovalWanted bool       `json:"approval_wanted"`
+	InReplyTo      *replyJSON `json:"in_reply_to"`
+	Approval       *string    `json:"approval"`
+	ApprovalReason *string    `json:"approval_reason"`
+	Question       *string    `json:"question"`
+}
+
+// replyJSON names a question by where it was first written.
+type replyJSON struct {
+	Store string `json:"store"`
+	ID    int64  `json:"id"`
 }
 
 func newListedJSON(messages []deliver.Listed) []listedJSON {
 	out := make([]listedJSON, len(messages))
+	keys := approval.Once(approvalKeys)
 	for i, m := range messages {
 		if m.ReplyTo == "" {
 			m.SenderSession = "" // recorded, but nothing reaches it
@@ -41,8 +55,14 @@ func newListedJSON(messages []deliver.Listed) []listedJSON {
 			CreatedAt: jsonTime(m.CreatedAt),
 			State:     m.State(), EventKind: m.Kind,
 			SrcPeer: orNull(m.SrcPeer), ReplyTo: orNull(m.ReplyTo), ReplySession: orNull(m.SenderSession),
-			Body: m.Body,
+			Body: m.Body, ApprovalWanted: m.ApprovalWanted,
 		}
+		if m.Reply.Store != "" {
+			out[i].InReplyTo = &replyJSON{Store: m.Reply.Store, ID: m.Reply.ID}
+		}
+		verdict := m.Answer.Verdict(keys)
+		out[i].Approval, out[i].ApprovalReason = orNull(string(verdict.State)), orNull(verdict.Reason)
+		out[i].Question = orNull(verdict.Question)
 	}
 	return out
 }
@@ -53,10 +73,15 @@ type sentJSON struct {
 	To       string   `json:"to"`
 	Existing bool     `json:"existing"`
 	Notes    []string `json:"notes"`
+	// What this store made of an answer as it arrived, null for other mail and
+	// for mail to another store.
+	Approval       *string `json:"approval"`
+	ApprovalReason *string `json:"approval_reason"`
 }
 
 func newSentJSON(res dispatch.Result) sentJSON {
-	return sentJSON{ID: res.Sent.ID, To: res.Address, Existing: res.Sent.Existing, Notes: append([]string{}, res.Lines...)}
+	return sentJSON{ID: res.Sent.ID, To: res.Address, Existing: res.Sent.Existing, Notes: append([]string{}, res.Lines...),
+		Approval: orNull(string(res.Sent.Verdict.State)), ApprovalReason: orNull(res.Sent.Verdict.Reason)}
 }
 
 // rosterJSON is what `who --json` prints.

@@ -62,7 +62,7 @@ func Out(ctx context.Context, st *store.Store, peer string, limit int, w io.Writ
 				rows.Close()
 				return fmt.Errorf("read outbound mail: %w", err)
 			}
-			r.rec.V, r.rec.Kind = r.rec.Metadata.RelayVersion(r.rec.Hop), kindMsg
+			r.rec.V, r.rec.Kind = r.rec.Metadata.RelayVersion(r.rec.Hop, false), kindMsg
 			if r.rec.Metadata.Kind == "update" {
 				r.rec.Metadata.Kind = ""
 			}

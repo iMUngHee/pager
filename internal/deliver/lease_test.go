@@ -171,7 +171,7 @@ func cursorOf(t *testing.T, st *store.Store, session string) int64 {
 
 func collect(t *testing.T, st *store.Store, session string, lim Limits) Batch {
 	t.Helper()
-	b, err := CollectBatch(t.Context(), st, session, lim)
+	b, err := CollectBatch(t.Context(), st, session, lim, nil)
 	if err != nil {
 		t.Fatalf("CollectBatch: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestClaimRollsBack(t *testing.T) {
 	}
 
 	before := cursorOf(t, st, "B")
-	if _, err := CollectBatch(ctx, st, "B", DefaultLimits()); err == nil {
+	if _, err := CollectBatch(ctx, st, "B", DefaultLimits(), nil); err == nil {
 		t.Fatal("CollectBatch succeeded despite a failing stamp")
 	}
 

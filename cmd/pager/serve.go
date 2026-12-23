@@ -16,7 +16,7 @@ func serveMCP([]string) error {
 		return err
 	}
 	defer st.Close()
-	return mcpsrv.New(st).Serve(ctx, os.Stdin, os.Stdout)
+	return mcpsrv.New(st, approvalKeys).Serve(ctx, os.Stdin, os.Stdout)
 }
 
 // hookCmd runs one hook invocation and always succeeds.
@@ -33,6 +33,6 @@ func hookCmd(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hookio.Deadline)
 	defer cancel()
-	hookio.Run(ctx, event, os.Stdin, os.Stdout)
+	hookio.Run(ctx, event, os.Stdin, os.Stdout, approvalKeys)
 	return nil
 }

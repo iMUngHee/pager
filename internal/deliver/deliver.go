@@ -41,8 +41,11 @@ func Render(b Batch) string {
 			sender = "unknown sender"
 		}
 		fmt.Fprintf(&sb, "\n[#%d] from %s\n", m.ID, sender)
+		if line := m.Verdict.Line(m.OriginalRunes > 0); line != "" {
+			sb.WriteString("  " + line + "\n")
+		}
 		if m.Kind != "" && m.Kind != "update" {
-			fmt.Fprintf(&sb, "  event: %s\n", m.Kind)
+			fmt.Fprintf(&sb, "  event: %s\n", display.Line(m.Kind))
 		}
 		if m.PauseReason != "" {
 			sb.WriteString("  " + PauseSummary(m.PauseReason) + "\n")
