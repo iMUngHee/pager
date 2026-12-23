@@ -6,11 +6,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/iMUngHee/pager/internal/clock"
@@ -1039,5 +1042,84 @@ func TestSessionTitleWithFirstName(t *testing.T) {
 	}
 	if got := sessionTitle(t, raw); got != name {
 		t.Errorf("sessionTitle = %q, want the name just issued, %q", got, name)
+	}
+}
+
+// silentCodexDaemon points CODEX_HOME at a daemon socket that accepts and never
+// answers, and reports how often something connected to it.
+func silentCodexDaemon(t *testing.T) func() int {
+	t.Helper()
+	base := "/tmp" // a socket path must fit macOS's short address limit
+	if runtime.GOOS == "windows" {
+		base = ""
+	}
+	home, err := os.MkdirTemp(base, "pgh-")
+	if err != nil {
+		t.Fatalf("codex home: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	dir := filepath.Join(home, "app-server-control")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("control directory: %v", err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(dir, "app-server-control.sock"))
+	if err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("Unix-socket fixture unavailable: %v", err)
+		}
+		t.Fatalf("listen: %v", err)
+	}
+	t.Setenv("CODEX_HOME", home)
+
+	var dials atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			dials.Add(1)
+			defer conn.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = listener.Close(); <-done })
+	return func() int { return int(dials.Load()) }
+}
+
+// No answer from the Codex daemon can make a holder count as gone, so asking it
+// for the orphan hint buys nothing and costs the prompt its whole timeout when
+// the daemon hangs.
+func TestOrphanHintDoesNotAskTheCodexDaemon(t *testing.T) {
+	detectionOff(t)
+	st := newEnv(t)
+	seedInbox(t, st, "holder", "codex", "held")
+	queue(t, st, "held", "@a", "waiting")
+	seedInbox(t, st, "fresh", "codex", "fresh-inbox")
+	dials := silentCodexDaemon(t)
+
+	if got := run(t, EventUserPromptSubmit, codexPayload("fresh", "hello")); got != "" {
+		t.Errorf("an unknown Codex holder was offered for takeover: %q", got)
+	}
+	if n := dials(); n != 0 {
+		t.Errorf("the hook connected to the Codex daemon %d time(s)", n)
+	}
+}
+
+// A session shows the hint once, so a later prompt has no reason to look for
+// orphans at all.
+func TestASpentOrphanHintIsNotLookedUpAgain(t *testing.T) {
+	detectionOff(t)
+	st := newEnv(t)
+	orphanWorkspace(t, st)
+	seedInbox(t, st, "fresh", "claude", "fresh-inbox")
+	if ok, err := deliver.TakeClaimHint(t.Context(), st, "fresh"); err != nil || !ok {
+		t.Fatalf("spend the hint: %v, %v", ok, err)
+	}
+
+	orphans, err := deliver.OrphanHint(t.Context(), st, "fresh", store.DefaultStale)
+	if err != nil || len(orphans) != 0 {
+		t.Errorf("OrphanHint after it was spent = %v, %v; want none", orphans, err)
 	}
 }

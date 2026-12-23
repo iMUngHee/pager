@@ -383,6 +383,39 @@ func SessionWorkspace(ctx context.Context, st *store.Store, session string) (roo
 	return root, tool, nil
 }
 
+// OrphanHint returns the orphans to offer session for takeover, and spends the
+// one hint a session gets when it returns any.
+//
+// The hint is checked first: a session that has shown it has nothing more to
+// learn here, and hooks ask on every prompt. A session whose workspace is not
+// known yet gets no orphans, because none can be matched to it.
+func OrphanHint(ctx context.Context, st *store.Store, session string, staleAfter time.Duration) ([]Orphan, error) {
+	var root, tool string
+	var unspent bool
+	err := st.DB().QueryRowContext(ctx,
+		"SELECT root, tool, claim_hint_at IS NULL FROM sessions WHERE session_id = ?", session).Scan(&root, &tool, &unspent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read claim hint: %w", err)
+	}
+	if !unspent || root == "" || tool == "" {
+		return nil, nil
+	}
+	orphans, err := OrphanAliases(ctx, st, root, tool, staleAfter, presence.ObserveHost)
+	if err != nil || len(orphans) == 0 {
+		return nil, err
+	}
+	// Reserved rather than trusted from the read above, so concurrent hooks
+	// cannot each decide they are the first.
+	mine, err := TakeClaimHint(ctx, st, session)
+	if err != nil || !mine {
+		return nil, err
+	}
+	return orphans, nil
+}
+
 // OrphanAliases lists the orphans in one workspace.
 //
 // Undelivered mail is part of the definition on purpose. An alias whose session

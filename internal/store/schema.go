@@ -206,7 +206,14 @@ INSERT INTO store_identity(singleton, id) VALUES (1, lower(hex(randomblob(16))))
 // schemaVersion has nothing to replay. The version is bumped by the commit that
 // makes the schema match it and is never lowered, so that answer cannot go
 // stale. Any other version is read again under the lock, because two processes
-// can both see 0. Without the early return every command and every hook would
+// can both see 0.
+//
+// An older binary can pass this check just before a newer one commits its
+// migration, and then works on the newer schema. An MCP server that was already
+// running when the newer binary arrived is in the same position, so migrations
+// have to stay additive for the previous release's statements to keep working.
+//
+// Without the early return every command and every hook would
 // queue behind whichever session is writing, just to learn there is no work.
 func migrate(ctx context.Context, db *sql.DB) error {
 	conn, err := db.Conn(ctx)

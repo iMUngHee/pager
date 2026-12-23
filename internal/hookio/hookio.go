@@ -241,12 +241,6 @@ type injection struct {
 // a Stop hook continues the conversation, so emitting a hint there would spend
 // an agent turn to deliver nothing — the session would wake up, read a
 // suggestion about an inbox, and have no message to act on.
-//
-// The workspace pair is read here rather than passed in, and read after the
-// event gate rather than before it. Reading it at all is what makes the hint
-// survive a failed detection — see deliver.SessionWorkspace. Reading it after
-// the gate is what keeps the two events that can never show a hint from paying
-// for the lookup.
 func collect(ctx context.Context, st *store.Store, session, event string) injection {
 	var out injection
 
@@ -259,18 +253,8 @@ func collect(ctx context.Context, st *store.Store, session, event string) inject
 	if event != EventUserPromptSubmit && event != EventSessionStart {
 		return out
 	}
-	root, tool, err := deliver.SessionWorkspace(ctx, st, session)
-	if err != nil || root == "" || tool == "" {
-		return out
-	}
-	orphans, err := deliver.OrphanAliases(ctx, st, root, tool, store.DefaultStale)
+	orphans, err := deliver.OrphanHint(ctx, st, session, store.DefaultStale)
 	if err != nil || len(orphans) == 0 {
-		return out
-	}
-	// One suggestion per session: reserved rather than merely checked, so
-	// concurrent hooks cannot each decide they are the first.
-	shown, err := deliver.TakeClaimHint(ctx, st, session)
-	if err != nil || !shown {
 		return out
 	}
 	if out.body != "" {
