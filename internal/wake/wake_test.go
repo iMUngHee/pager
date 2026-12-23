@@ -5,8 +5,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-
-	"github.com/iMUngHee/pager/internal/deliver"
 )
 
 // stub is a surface that answers however a test needs and counts what it was
@@ -196,8 +194,8 @@ func TestEmptySessionIsQueued(t *testing.T) {
 func TestPokeBodyCarriesSentinel(t *testing.T) {
 	body := PokeBody("niso", "zuka", "")
 
-	if !strings.Contains(body, deliver.PokeSentinel) {
-		t.Errorf("PokeBody() = %q, want it to contain %q", body, deliver.PokeSentinel)
+	if !strings.Contains(body, PokeSentinel) {
+		t.Errorf("PokeBody() = %q, want it to contain %q", body, PokeSentinel)
 	}
 	if !strings.Contains(body, "niso") || !strings.Contains(body, "zuka") {
 		t.Errorf("PokeBody() = %q, want the alias and sender named", body)
@@ -251,7 +249,7 @@ func TestGeneratedPokeAlwaysRecognized(t *testing.T) {
 			fields := []string{"inbox", "sender", "codex"}
 			fields[field] = value
 			body := PokeBody(fields[0], fields[1], fields[2])
-			if !deliver.IsPokePrompt(body) {
+			if !IsPokePrompt(body) {
 				t.Errorf("unrecognized generated poke: %q", body)
 			}
 		}

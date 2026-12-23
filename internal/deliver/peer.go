@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/store"
 )
 
@@ -137,7 +138,7 @@ func AddPeer(ctx context.Context, st *store.Store, name, storeID string) (Peer, 
 				rows.Close()
 				return fmt.Errorf("read aliases: %w", err)
 			}
-			shadowing = append(shadowing, CleanLine(a))
+			shadowing = append(shadowing, display.Line(a))
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -436,7 +437,7 @@ func FormatPeerFooter(peers []PeerSeen, now int64) string {
 		if p.LastRelay == 0 {
 			parts[i] = p.Name + " (no relay seen)"
 		} else {
-			parts[i] = p.Name + " (last relay " + ago(now, p.LastRelay) + ", observed locally)"
+			parts[i] = p.Name + " (last relay " + display.Ago(now, p.LastRelay) + ", observed locally)"
 		}
 	}
 	return "\npeers: " + strings.Join(parts, ", ") +

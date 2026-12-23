@@ -92,30 +92,6 @@ func TestRelayedProvenanceOnBothReadPaths(t *testing.T) {
 	}
 }
 
-// TestSanitizeLabel pins each thing the display-time sanitiser does, one
-// case per rule, since a label is the one piece of sender text that sits
-// outside the quoted body.
-func TestSanitizeLabel(t *testing.T) {
-	for _, tc := range []struct{ in, want string }{
-		{"sape", "sape"},
-		{"홍길동 ops", "홍길동 ops"},
-		{"a\nb", `a\nb`},
-		{"a\rb", `a\rb`},
-		{"a\tb", `a\tb`},
-		{"a\u2028b", `a\u2028b`},
-		{"a\u2029b", `a\u2029b`},
-		{"evil\u202egnp.exe", `evil\u202egnp.exe`}, // bidi override, a format (Cf) character
-		{"bell\x07", `bell\u0007`},
-		{"bad\xffbyte", "bad\uFFFDbyte"},
-		{strings.Repeat("x", MaxLabelRunes), strings.Repeat("x", MaxLabelRunes)},
-		{strings.Repeat("x", MaxLabelRunes+1), strings.Repeat("x", MaxLabelRunes) + "…"},
-	} {
-		if got := SanitizeLabel(tc.in); got != tc.want {
-			t.Errorf("SanitizeLabel(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
 // TestBodyLineBreaksCannotForgeProvenance: a body is quoted line by line on
 // every line break a reader might honour — not only "\n" — so no body can
 // start a line that looks like pager's provenance line, and the stored

@@ -9,6 +9,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/presence"
 	"github.com/iMUngHee/pager/internal/store"
 )
@@ -433,7 +434,7 @@ func FormatRoster(view RosterView, now int64, withPurpose bool) string {
 		}
 		fmt.Fprintln(tw, header)
 		for _, e := range view.Entries {
-			row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s", CleanLine(e.Name), e.Tool, e.Root, e.State.Host, ago(now, e.LastSeen), e.State.Thread)
+			row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s", display.Line(e.Name), e.Tool, e.Root, e.State.Host, display.Ago(now, e.LastSeen), e.State.Thread)
 			if withPurpose {
 				row += "\t" + e.Purpose
 			}
@@ -445,23 +446,6 @@ func FormatRoster(view RosterView, now int64, withPurpose bool) string {
 		fmt.Fprintf(&sb, "%d older session(s) have unknown presence; use pager who --all or an exact alias. Old hooks do not prove termination.\n", view.HiddenUnknown)
 	}
 	return sb.String()
-}
-
-// ago renders a heartbeat's age coarsely.
-//
-// The exact time is not a question the roster answers, and the age is not the
-// question HOST answers either: this says how long ago a hook last ran for the
-// session, which is how recently anyone heard from it.
-func ago(now, then int64) string {
-	d := time.Duration(now-then) * time.Millisecond
-	switch {
-	case d < time.Minute:
-		return "just now"
-	case d < time.Hour:
-		return fmt.Sprintf("%dm ago", int(d.Minutes()))
-	default:
-		return fmt.Sprintf("%dh ago", int(d.Hours()))
-	}
 }
 
 // HostState names what a liveness probe found, in the one word the HOST column

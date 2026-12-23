@@ -2,22 +2,12 @@ package wake
 
 import (
 	"context"
-	"crypto/rand"
-	"database/sql"
-	"encoding/json"
-	"fmt"
 	"io/fs"
-	"net/url"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/iMUngHee/pager/internal/deliver"
-	"github.com/iMUngHee/pager/internal/store"
-	"github.com/iMUngHee/pager/internal/version"
-	_ "modernc.org/sqlite"
+	"github.com/iMUngHee/pager/internal/codex"
 )
 
 // Codex's queue subcommand always adds a new submission. Its native
@@ -57,10 +47,8 @@ type codexWaker struct {
 
 func newCodexWaker() *codexWaker {
 	w := &codexWaker{queue: runCodexQueue}
-	if home := os.Getenv("CODEX_HOME"); home != "" {
+	if home, err := codex.Home(); err == nil {
 		w.sessionsDir = filepath.Join(home, "sessions")
-	} else if home, err := os.UserHomeDir(); err == nil {
-		w.sessionsDir = filepath.Join(home, ".codex", "sessions")
 	}
 	return w
 }
@@ -119,173 +107,24 @@ func (c *codexWaker) poke(ctx context.Context, sessionID, body string) error {
 	return c.queue(ctx, sessionID, body)
 }
 
-// runCodexQueue merges notifications through the native queue protocol. A
-// SQLite sidecar serializes the check/add sequence across sender processes;
-// it holds no persistent pending flag, and process death releases the lock.
-// The Codex queue itself is changed only through its list/delete/add API.
+// runCodexQueue queues one notification, or reports that an earlier one is
+// still waiting and covers this mail too.
 func runCodexQueue(ctx context.Context, thread, body string) error {
-	return updateCodexQueue(ctx, thread, body, nil)
+	added, err := codex.EnqueueOnce(ctx, thread, body, IsPokePrompt)
+	if err == nil && !added {
+		return errAlreadyQueued
+	}
+	return err
 }
 
-// ClearCodexQueue removes generated wakes after a successful read/delivery.
-// Rechecking unread mail under the same lock as enqueue prevents a concurrent
-// sender's new notification from being cancelled by an older read.
-func ClearCodexQueue(ctx context.Context, st *store.Store, session string) error {
+// ClearQueue drops the notifications still queued for a Codex thread whose
+// mail has been read, so they do not each cost it a turn. unread is asked
+// under the lock that queueing takes, and keeps them while it answers true.
+func ClearQueue(ctx context.Context, thread string, unread func(context.Context) (bool, error)) error {
 	if !Enabled() {
 		return nil
 	}
-	tool, err := deliver.SenderTool(ctx, st, session)
-	if err != nil || tool != "codex" {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(ctx, codexQueueTimeout)
 	defer cancel()
-	return updateCodexQueue(ctx, session, "", st)
-}
-
-func updateCodexQueue(ctx context.Context, thread, body string, clearing *store.Store) error {
-	home := os.Getenv("CODEX_HOME")
-	if home == "" {
-		userHome, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		home = filepath.Join(userHome, ".codex")
-	}
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		return err
-	}
-	dsn := url.URL{Scheme: "file", Opaque: filepath.Join(home, "pager-wake-lock.sqlite"), RawQuery: "_pragma=busy_timeout(2000)"}
-	gate, err := sql.Open("sqlite", dsn.String())
-	if err != nil {
-		return err
-	}
-	defer gate.Close()
-	conn, err := gate.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return fmt.Errorf("lock Codex wake queue: %w", err)
-	}
-	defer conn.ExecContext(context.Background(), "ROLLBACK")
-	if clearing != nil {
-		pending, err := deliver.List(ctx, clearing, thread, deliver.FilterWaiting, deliver.LimitsFromEnv())
-		if err != nil {
-			return err
-		}
-		if len(pending) != 0 {
-			return nil
-		}
-	}
-
-	cmd := exec.CommandContext(ctx, "codex", "app-server")
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		in.Close()
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		in.Close()
-		return err
-	}
-	defer func() { in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
-	enc, dec := json.NewEncoder(in), json.NewDecoder(out)
-	requestID := 0
-	call := func(method string, params any) (json.RawMessage, error) {
-		requestID++
-		if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": requestID, "method": method, "params": params}); err != nil {
-			return nil, err
-		}
-		for {
-			var response struct {
-				ID     *int            `json:"id"`
-				Result json.RawMessage `json:"result"`
-				Error  *struct {
-					Code    int    `json:"code"`
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			if err := dec.Decode(&response); err != nil {
-				return nil, fmt.Errorf("codex queue protocol: %w", err)
-			}
-			if response.ID == nil || *response.ID != requestID {
-				continue
-			}
-			if response.Error != nil {
-				return nil, fmt.Errorf("codex %s: %s (%d)", method, response.Error.Message, response.Error.Code)
-			}
-			return response.Result, nil
-		}
-	}
-	_, err = call("initialize", map[string]any{"clientInfo": map[string]string{"name": "pager", "version": version.Version}, "capabilities": map[string]bool{"experimentalApi": true}})
-	if err != nil {
-		return err
-	}
-	if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "method": "initialized"}); err != nil {
-		return err
-	}
-	var pending []string
-	var cursor *string
-	for {
-		raw, err := call("thread/queue/list", map[string]any{"threadId": thread, "cursor": cursor, "limit": 100})
-		if err != nil {
-			return err
-		}
-		var page struct {
-			Data *[]struct {
-				ID    string `json:"id"`
-				Input []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"input"`
-			} `json:"data"`
-			NextCursor *string `json:"nextCursor"`
-		}
-		if err := json.Unmarshal(raw, &page); err != nil {
-			return err
-		}
-		if page.Data == nil {
-			return fmt.Errorf("codex queue/list response has no data array")
-		}
-		for _, item := range *page.Data {
-			if len(item.Input) == 1 && item.Input[0].Type == "text" && deliver.IsPokePrompt(item.Input[0].Text) {
-				if item.ID == "" {
-					return fmt.Errorf("codex queued notification has no id")
-				}
-				pending = append(pending, item.ID)
-			}
-		}
-		if page.NextCursor == nil {
-			break
-		}
-		cursor = page.NextCursor
-	}
-	if len(pending) > 0 {
-		keep := 1
-		if clearing != nil {
-			keep = 0
-		}
-		for _, id := range pending[keep:] {
-			if _, err := call("thread/queue/delete", map[string]string{"threadId": thread, "queuedSubmissionId": id}); err != nil {
-				return err
-			}
-		}
-		if clearing == nil {
-			return errAlreadyQueued
-		}
-	}
-	if clearing != nil {
-		return nil
-	}
-	_, err = call("thread/queue/add", map[string]any{"threadId": thread, "clientUserMessageId": "pager-" + rand.Text(), "input": []map[string]string{{"type": "text", "text": body}}})
-	if err != nil {
-		return err
-	}
-	return nil
+	return codex.RemoveQueued(ctx, thread, IsPokePrompt, unread)
 }

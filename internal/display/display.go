@@ -1,8 +1,14 @@
-package deliver
+// Package display makes text another session wrote safe to print beside text
+// pager writes itself.
+//
+// Everything here runs when text is shown, on whatever is stored, so a value
+// saved before a rule existed is covered too.
+package display
 
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -10,7 +16,7 @@ import (
 // MaxLabelRunes caps how much of a sender label is ever shown.
 const MaxLabelRunes = 64
 
-// SanitizeLabel is a sender label as it may be displayed: one line, every
+// Label is a sender label as it may be displayed: one line, every
 // control or line-separating character escaped, at most MaxLabelRunes runes.
 //
 // It runs at display time on whatever is stored, so labels written before this
@@ -18,13 +24,13 @@ const MaxLabelRunes = 64
 // lines around a sender header — the quoted body, the provenance line under a
 // relayed message — are written by pager itself, and a label that could break
 // the line could forge them.
-func SanitizeLabel(label string) string {
-	return clean(label, MaxLabelRunes)
+func Label(label string) string {
+	return Clip(label, MaxLabelRunes)
 }
 
-// clean folds s to one line of at most limit runes, escaping what could end
-// or reshape a line. Invalid UTF-8 is replaced rather than passed through.
-func clean(s string, limit int) string {
+// Clip folds s to one line of at most limit runes, escaping what could end or
+// reshape a line. A negative limit keeps all of it. Invalid UTF-8 is replaced rather than passed through.
+func Clip(s string, limit int) string {
 	if !utf8.ValidString(s) {
 		s = strings.ToValidUTF8(s, "\uFFFD")
 	}
@@ -42,7 +48,7 @@ func clean(s string, limit int) string {
 			b.WriteString(`\r`)
 		case r == '\t':
 			b.WriteString(`\t`)
-		case reshapesLine(r):
+		case ReshapesLine(r):
 			fmt.Fprintf(&b, `\u%04x`, r)
 		default:
 			b.WriteRune(r)
@@ -52,28 +58,11 @@ func clean(s string, limit int) string {
 	return b.String()
 }
 
-// reshapesLine reports whether r could end a line or change how the rest of it
+// ReshapesLine reports whether r could end a line or change how the rest of it
 // reads: control characters, the Unicode line separators, and format characters
 // such as bidirectional overrides.
-func reshapesLine(r rune) bool {
+func ReshapesLine(r rune) bool {
 	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || unicode.In(r, unicode.Cf)
-}
-
-// ProvenanceLine is the line pager writes under a message that arrived from
-// another store, or "" for local mail. It is decided by the src_* columns, never
-// by the label: a label is one line by construction, so no label can produce or
-// imitate a line of its own.
-func ProvenanceLine(srcPeer, srcFrom string) string {
-	if srcPeer == "" {
-		return ""
-	}
-	// Both were validated on the way in; cleaning them again here keeps this
-	// line one line even if a row reached the store some other way.
-	srcPeer, srcFrom = clean(srcPeer, maxPeerName), clean(srcFrom, 128)
-	if srcFrom == "" {
-		return "relayed from peer " + srcPeer + " — no reply address; answer in your own output"
-	}
-	return "relayed from peer " + srcPeer + " — reply to " + srcFrom + "@" + srcPeer
 }
 
 // lineBreaks maps everything a reader might take for the end of a line onto
@@ -90,16 +79,23 @@ func BodyLines(body string) []string {
 	return strings.Split(lineBreaks.Replace(body), "\n")
 }
 
-// CleanLine escapes every control and line-reshaping character in one line of
+// Line escapes every control and line-reshaping character in one line of
 // text, with no length cap. It is for a terminal: there, an escape sequence or
 // a backspace can move the cursor and paint a row pager did not write, which a
 // split on line breaks alone does not stop.
-func CleanLine(s string) string {
-	return clean(s, -1)
+func Line(s string) string {
+	return Clip(s, -1)
 }
 
-// CleanReason folds a relay reason — text another store wrote — to one line
-// fit to quote in a bounce.
-func CleanReason(reason string) string {
-	return clean(reason, 300)
+// Ago renders how long before now a Unix-millisecond time was, coarsely.
+func Ago(now, then int64) string {
+	d := time.Duration(now-then) * time.Millisecond
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	default:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	}
 }

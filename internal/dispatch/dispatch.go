@@ -3,8 +3,8 @@
 //
 // It exists because the two used to carry their own copies of that sequence,
 // and the copies drifted — the presence note was once worded differently on
-// each side precisely because nobody read both. It cannot live in deliver:
-// the last step pokes the recipient, and wake already imports deliver.
+// each side precisely because nobody read both. It is where deliver, which
+// only knows the store, and wake, which only knows hosts, meet.
 package dispatch
 
 import (
@@ -12,6 +12,7 @@ import (
 	"fmt"
 
 	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/presence"
 	"github.com/iMUngHee/pager/internal/sessionref"
 	"github.com/iMUngHee/pager/internal/store"
@@ -53,7 +54,7 @@ type Result struct {
 
 // Head is the first line both front ends print for a send.
 func (r Result) Head() string {
-	return fmt.Sprintf("sent #%d to %s (hop %d, %s)", r.Sent.ID, deliver.CleanLine(r.Address), r.Sent.Hop, r.Sent.Origin)
+	return fmt.Sprintf("sent #%d to %s (hop %d, %s)", r.Sent.ID, display.Line(r.Address), r.Sent.Hop, r.Sent.Origin)
 }
 
 // Send resolves req.Target, writes the message and reports on it.
@@ -140,7 +141,7 @@ func Send(ctx context.Context, st *store.Store, req Request) (Result, error) {
 		return res, err
 	}
 	if holderTool == store.ToolHuman {
-		res.Lines = append(res.Lines, "note: "+deliver.CleanLine(found.Alias)+" is a person's inbox — nothing to wake; they read it when they look")
+		res.Lines = append(res.Lines, "note: "+display.Line(found.Alias)+" is a person's inbox — nothing to wake; they read it when they look")
 		return res, nil
 	}
 
@@ -181,7 +182,7 @@ func Send(ctx context.Context, st *store.Store, req Request) (Result, error) {
 		switch woke.Outcome {
 		case wake.Woken, wake.Coalesced:
 		case wake.Refused:
-			res.Lines = append(res.Lines, "note: "+deliver.CleanLine(found.Alias)+" has a live inbox but refused the poke ("+woke.Via+
+			res.Lines = append(res.Lines, "note: "+display.Line(found.Alias)+" has a live inbox but refused the poke ("+woke.Via+
 				") and its recorded host is gone — the message waits. This usually means the host's messaging contract changed.")
 			return res, nil
 		default:
@@ -193,6 +194,23 @@ func Send(ctx context.Context, st *store.Store, req Request) (Result, error) {
 		res.Lines = append(res.Lines, line)
 	}
 	return res, nil
+}
+
+// ClearWakes drops the wake notifications still queued for a session once none
+// of its mail is unread. Every path that records mail as read calls it, and
+// only Codex queues notifications, so it does nothing for other sessions.
+func ClearWakes(ctx context.Context, st *store.Store, session string) error {
+	if !wake.Enabled() {
+		return nil
+	}
+	tool, err := deliver.SenderTool(ctx, st, session)
+	if err != nil || tool != sessionref.Codex {
+		return err
+	}
+	return wake.ClearQueue(ctx, session, func(ctx context.Context) (bool, error) {
+		waiting, err := deliver.List(ctx, st, session, deliver.FilterWaiting, deliver.LimitsFromEnv())
+		return len(waiting) > 0, err
+	})
 }
 
 // senderLabel fixes automation provenance and otherwise uses the requested

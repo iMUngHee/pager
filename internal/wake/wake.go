@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/display"
 )
 
 // Deadline bounds one whole wake attempt — reaching, connecting, writing.
@@ -110,9 +110,8 @@ func Enabled() bool { return os.Getenv("PAGER_WAKE") != "off" }
 // Wake tries to poke sessionID and never fails the send.
 //
 // Order is observation, not configuration: each adapter is asked whether it can
-// reach this session. Nothing consults the tool recorded for the session — the
-// call site does not even have it, since ResolveTarget returns only an alias and
-// a session id.
+// reach this session. The tool recorded for the session is not consulted, since
+// a hook can have recorded it under a host that is no longer the one running.
 func Wake(ctx context.Context, sessionID, body string) Result {
 	if !Enabled() {
 		return Result{Outcome: Disabled}
@@ -176,34 +175,6 @@ func classify(err error) Outcome {
 	}
 }
 
-// PokeBody is the one line the recipient sees before its hook renders the mail.
-//
-// It deliberately carries no message text. The hook renders the batch on the
-// same turn, with the budget and truncation rules that live in one place, and a
-// second copy here would be a second delivery path.
-//
-// The sentinel keeps this from resetting the recipient's causal chain; see
-// deliver.PokeSentinel. The recovery hint names msg_list rather than `pager ls`
-// because only msg_list records that the mail was read — following a hint to
-// `pager ls` would show the message and then have the next hook inject it
-// again.
-//
-// tool is the sender's host ("claude" or "codex") and may be "". It is named
-// because the receiving host wraps the poke in its own framing — Claude Code
-// says "another Claude session sent a message" whatever the sender runs under —
-// so without it a Codex sender reads as Claude.
-func PokeBody(alias, label, tool string) string {
-	from := deliver.SanitizeLabel(label)
-	if from == "" {
-		from = "another session"
-	}
-	if tool != "" {
-		from += " (" + deliver.SanitizeLabel(tool) + " session)"
-	}
-	return "pager: new mail for " + deliver.SanitizeLabel(alias) + " from " + from + ". " + deliver.PokeSentinel +
-		deliver.PokeRecoveryHint
-}
-
 // Describe renders the outcome for a human, or "" when there is nothing to say.
 //
 // Every line here says what this process observed and stops there. Writing the
@@ -211,7 +182,7 @@ func PokeBody(alias, label, tool string) string {
 // host's receipt goes elsewhere — so no line may say what the peer then did.
 // TestDescribeDoesNotClaimThePeerActed pins the Woken line for that reason.
 func Describe(r Result, alias string) string {
-	alias = deliver.CleanLine(alias)
+	alias = display.Line(alias)
 	switch r.Outcome {
 	case Woken:
 		return "poked " + alias + " (" + r.Via + ") — written to its inbox; its own hook is what delivers"

@@ -1,4 +1,4 @@
-package sessionref
+package codex
 
 import (
 	"bytes"
@@ -170,7 +170,7 @@ func TestCodexPresencePagesAndRuntimeStates(t *testing.T) {
 		}
 		return map[string]any{"data": []string{"unloaded", "broken", "future"}, "nextCursor": nil}
 	})
-	states, err := CodexThreadStates(t.Context())
+	states, err := ThreadStates(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestCodexPresencePreservesPartialResults(t *testing.T) {
 				}
 				return nil
 			})
-			states, err := CodexThreadStates(t.Context())
+			states, err := ThreadStates(t.Context())
 			if err == nil || states["good"] != "idle" {
 				t.Fatalf("states=%v err=%v, want prior positive plus error", states, err)
 			}
@@ -260,7 +260,7 @@ func TestCodexPresenceIgnoresUnrelatedResponses(t *testing.T) {
 		}
 		return threadReply(t, request, "active")
 	})
-	states, err := CodexThreadStates(t.Context())
+	states, err := ThreadStates(t.Context())
 	if err != nil || states["right"] != "active" || len(states) != 1 {
 		t.Fatalf("states=%v err=%v", states, err)
 	}
@@ -275,7 +275,7 @@ func TestCodexPresenceDeduplicatesIDsAndRejectsBlank(t *testing.T) {
 		reads.Add(1)
 		return threadReply(t, request, "idle")
 	})
-	states, err := CodexThreadStates(t.Context())
+	states, err := ThreadStates(t.Context())
 	if err == nil || states["one"] != "idle" || reads.Load() != 1 {
 		t.Fatalf("states=%v err=%v reads=%d", states, err, reads.Load())
 	}
@@ -286,7 +286,7 @@ func TestCodexPresenceBoundsPagination(t *testing.T) {
 	serveCodexPresence(t, func(request codexTestRequest) any {
 		return map[string]any{"data": []string{}, "nextCursor": fmt.Sprintf("page-%d", pages.Add(1))}
 	})
-	states, err := CodexThreadStates(t.Context())
+	states, err := ThreadStates(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "page limit") || len(states) != 0 || pages.Load() != 64 {
 		t.Fatalf("states=%v err=%v pages=%d", states, err, pages.Load())
 	}
@@ -309,7 +309,7 @@ func TestCodexPresenceDeadlineKeepsPositive(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	states, err := CodexThreadStates(ctx)
+	states, err := ThreadStates(ctx)
 	if !errors.Is(err, context.DeadlineExceeded) || states["fast"] != "idle" || time.Since(start) > time.Second {
 		t.Fatalf("states=%v err=%v elapsed=%v", states, err, time.Since(start))
 	}
@@ -318,7 +318,7 @@ func TestCodexPresenceDeadlineKeepsPositive(t *testing.T) {
 func TestCodexPresenceOwnBudget(t *testing.T) {
 	serveCodexPresence(t, func(codexTestRequest) any { return nil })
 	start := time.Now()
-	states, err := CodexThreadStates(t.Context())
+	states, err := ThreadStates(t.Context())
 	if !errors.Is(err, context.DeadlineExceeded) || len(states) != 0 || time.Since(start) > 2500*time.Millisecond {
 		t.Fatalf("states=%v err=%v elapsed=%v", states, err, time.Since(start))
 	}
@@ -327,7 +327,7 @@ func TestCodexPresenceOwnBudget(t *testing.T) {
 func TestCodexPresenceMissingSocketDoesNotCreateState(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
-	states, err := CodexThreadStates(t.Context())
+	states, err := ThreadStates(t.Context())
 	if err == nil || len(states) != 0 {
 		t.Fatalf("states=%v err=%v", states, err)
 	}
@@ -341,7 +341,7 @@ func TestCodexPresenceMissingHome(t *testing.T) {
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("HOME", "")
 	t.Setenv("USERPROFILE", "")
-	states, err := CodexThreadStates(t.Context())
+	states, err := ThreadStates(t.Context())
 	if err == nil || len(states) != 0 {
 		t.Fatalf("states=%v err=%v, want unknown when no home is available", states, err)
 	}
@@ -358,7 +358,7 @@ func TestCodexPresenceDefaultHome(t *testing.T) {
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("HOME", userHome)
 	t.Setenv("USERPROFILE", userHome)
-	states, err := CodexThreadStates(t.Context())
+	states, err := ThreadStates(t.Context())
 	if err != nil || states["one"] != "idle" {
 		t.Fatalf("states=%v err=%v", states, err)
 	}
@@ -368,7 +368,7 @@ func TestCodexPresenceLiveDaemon(t *testing.T) {
 	if os.Getenv("PAGER_TEST_CODEX_PRESENCE") != "1" {
 		t.Skip("opt-in read-only check against the existing managed daemon")
 	}
-	states, err := CodexThreadStates(t.Context())
+	states, err := ThreadStates(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

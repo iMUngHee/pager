@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/store"
 	"github.com/iMUngHee/pager/internal/wake"
 )
@@ -427,13 +428,13 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 		case rec.V > Version:
 			return answer(StatusRefused, fmt.Sprintf("unsupported version %d (this store reads up to %d)", rec.V, Version))
 		case rec.Kind != kindMsg:
-			return answer(StatusRefused, "unsupported kind "+deliver.CleanReason(rec.Kind))
+			return answer(StatusRefused, "unsupported kind "+cleanReason(rec.Kind))
 		// Both reasons name the id the record carries: after a `relay new-id`
 		// on the sender, its link store is the id to rebind to.
 		case rec.DstStore != own:
-			return answer(StatusRefused, "wrong store: the record is for store "+deliver.CleanReason(rec.DstStore)+", and this is "+own)
+			return answer(StatusRefused, "wrong store: the record is for store "+cleanReason(rec.DstStore)+", and this is "+own)
 		case rec.Link.Store != p.storeID:
-			return answer(StatusRefused, "wrong store: the record comes from store "+deliver.CleanReason(rec.Link.Store)+", but peer "+peer+" is enrolled as "+p.storeID)
+			return answer(StatusRefused, "wrong store: the record comes from store "+cleanReason(rec.Link.Store)+", but peer "+peer+" is enrolled as "+p.storeID)
 		case rec.Link.ID == "" || rec.Link.Seq < 1:
 			return answer(StatusRefused, "malformed link")
 		}
@@ -450,10 +451,10 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 			return fmt.Errorf("read link: %w", err)
 		}
 		if known && (linkPeer != peer || linkSrc != rec.Link.Store || linkDst != rec.DstStore) {
-			return answer(StatusRefused, "link mismatch: link "+deliver.CleanReason(rec.Link.ID)+" belongs to another pairing")
+			return answer(StatusRefused, "link mismatch: link "+cleanReason(rec.Link.ID)+" belongs to another pairing")
 		}
 		if !known && rec.Link.Seq != 1 {
-			return answer(StatusRefused, fmt.Sprintf("unknown link %s starting at %d, not 1", deliver.CleanReason(rec.Link.ID), rec.Link.Seq))
+			return answer(StatusRefused, fmt.Sprintf("unknown link %s starting at %d, not 1", cleanReason(rec.Link.ID), rec.Link.Seq))
 		}
 
 		originOK := rec.Origin.Store == rec.Link.Store && rec.Origin.ID > 0
@@ -542,7 +543,7 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 			if err != nil {
 				return err
 			}
-			reason := "no such alias " + deliver.CleanReason(rec.To)
+			reason := "no such alias " + cleanReason(rec.To)
 			if len(names) > 0 {
 				reason += "; live names here: " + strings.Join(names, ", ")
 			}
@@ -560,7 +561,7 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 		if meta.EventID != "" {
 			eventID = meta.EventID
 		}
-		label := deliver.SanitizeLabel(rec.Label)
+		label := display.Label(rec.Label)
 		if _, err := c.ExecContext(ctx, `
 			INSERT INTO messages(alias, sender_session, sender_label, body, hop, origin, cause_id, created_at,
 			                     src_peer, src_store, src_id, src_from,task,event_kind,activity,progress,event_id,recipient_session)
@@ -584,6 +585,10 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 	})
 	return res, to, stop, err
 }
+
+// cleanReason folds a reason — text another store wrote — to one line fit to
+// quote in a result or a bounce.
+func cleanReason(reason string) string { return display.Clip(reason, 300) }
 
 // normalizeFrom keeps a reply address only when it could be one: 1–128 bytes
 // of UTF-8 with no whitespace, control character or '@'. Anything else is
@@ -680,7 +685,7 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 			case r.V < 1 || r.V > Version:
 				return exitf(2, "refused: unsupported result version %d", r.V)
 			case r.Store != p.storeID:
-				return exitf(2, "refused: results come from store %s, but %s is enrolled as %s", deliver.CleanReason(r.Store), name, p.storeID)
+				return exitf(2, "refused: results come from store %s, but %s is enrolled as %s", cleanReason(r.Store), name, p.storeID)
 			}
 		}
 
@@ -691,7 +696,7 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 			case StatusImported, StatusDuplicate:
 				final = r.Status
 			case StatusRejected:
-				final = StatusRejected + ": " + deliver.CleanReason(r.Reason)
+				final = StatusRejected + ": " + cleanReason(r.Reason)
 			default: // deferred, refused, or a status this binary does not know
 				ignored++
 				continue
@@ -717,7 +722,7 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 			}
 			acked++
 			if r.Status == StatusRejected {
-				to, err := bounce(ctx, c, now, r.OriginID, fmt.Sprintf("was not delivered: %s", deliver.CleanReason(r.Reason)))
+				to, err := bounce(ctx, c, now, r.OriginID, fmt.Sprintf("was not delivered: %s", cleanReason(r.Reason)))
 				if err != nil {
 					return err
 				}

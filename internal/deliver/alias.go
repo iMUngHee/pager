@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/presence"
 	"github.com/iMUngHee/pager/internal/store"
 )
@@ -49,7 +50,7 @@ type AmbiguousError struct {
 func (e *AmbiguousError) Error() string {
 	names := make([]string, len(e.Candidates))
 	for i, name := range e.Candidates {
-		names[i] = CleanLine(name)
+		names[i] = display.Line(name)
 	}
 	return fmt.Sprintf("%q matches %d aliases: %s", e.Ref, len(names), strings.Join(names, ", "))
 }
@@ -265,7 +266,7 @@ func SetAlias(ctx context.Context, st *store.Store, alias, session string) (bool
 	if strings.Contains(alias, "@") {
 		return false, fmt.Errorf("%w: %q", ErrAliasHasAt, alias)
 	}
-	if strings.ContainsFunc(alias, reshapesLine) {
+	if strings.ContainsFunc(alias, display.ReshapesLine) {
 		return false, fmt.Errorf("%w: %q", ErrAliasUnprintable, alias)
 	}
 	res, err := st.Exec(ctx, `

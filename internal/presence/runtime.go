@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/iMUngHee/pager/internal/codex"
 	"github.com/iMUngHee/pager/internal/sessionref"
 )
 
@@ -29,7 +30,7 @@ func hostState(alive, known bool) string {
 // connection per historical session. Failure preserves positive observations
 // already returned; an absent thread remains unknown.
 func NewProbe() Probe {
-	return newProbe(sessionref.AliveAt, sessionref.CodexThreadStates)
+	return newProbe(sessionref.AliveAt, codex.ThreadStates)
 }
 
 func newProbe(host func(int, int64) (bool, bool), threads func(context.Context) (map[string]string, error)) Probe {

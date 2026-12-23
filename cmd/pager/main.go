@@ -21,13 +21,13 @@ import (
 	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/dispatch"
+	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/hookio"
 	"github.com/iMUngHee/pager/internal/mcpsrv"
 	"github.com/iMUngHee/pager/internal/relay"
 	"github.com/iMUngHee/pager/internal/sessionref"
 	"github.com/iMUngHee/pager/internal/store"
 	"github.com/iMUngHee/pager/internal/version"
-	"github.com/iMUngHee/pager/internal/wake"
 )
 
 // command is one pager subcommand. This table is the single source of truth
@@ -271,7 +271,7 @@ func list(args []string) error {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tINBOX\tFROM\tSTATE\tBODY")
 	for _, m := range messages {
-		fmt.Fprintf(tw, "#%d\t%s\t%s\t%s\t%s\n", m.ID, deliver.CleanLine(m.Alias), deliver.SanitizeLabel(m.Sender), m.State(), firstLine(m.Body))
+		fmt.Fprintf(tw, "#%d\t%s\t%s\t%s\t%s\n", m.ID, display.Line(m.Alias), display.Label(m.Sender), m.State(), firstLine(m.Body))
 		if m.PauseReason != "" {
 			fmt.Fprintf(tw, "\t\t\t\t%s\n", deliver.PauseSummary(m.PauseReason))
 		}
@@ -322,7 +322,7 @@ func read(args []string) error {
 		return err
 	}
 	fmt.Printf("%d message(s) marked as read\n", n)
-	if err := wake.ClearCodexQueue(ctx, st, owner); err != nil {
+	if err := dispatch.ClearWakes(ctx, st, owner); err != nil {
 		fmt.Printf("note: pending wake cleanup was deferred (%v)\n", err)
 	}
 	return nil
@@ -369,15 +369,15 @@ func inbox(args []string) error {
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "INBOX\tWAITING\tHOST")
 	for _, b := range boxes {
-		fmt.Fprintf(tw, "%s\t%d\t%s\n", deliver.CleanLine(b.Alias), b.Waiting,
+		fmt.Fprintf(tw, "%s\t%d\t%s\n", display.Line(b.Alias), b.Waiting,
 			deliver.HostState(sessionref.Alive(sessionref.Instance{Pid: b.HostPid, Start: b.HostStart})))
 	}
 	return tw.Flush()
 }
 
 func firstLine(body string) string {
-	lines := deliver.BodyLines(body)
-	line := deliver.CleanLine(lines[0]) // a terminal acts on escapes; show them instead
+	lines := display.BodyLines(body)
+	line := display.Line(lines[0]) // a terminal acts on escapes; show them instead
 	if len(lines) > 1 {
 		return line + " …"
 	}
@@ -550,7 +550,7 @@ func attach(args []string) error {
 	case err != nil:
 		fmt.Printf("warning: this session has no name yet: %v\n", err)
 	case name != "":
-		fmt.Printf("name:     %s\n", deliver.CleanLine(name))
+		fmt.Printf("name:     %s\n", display.Line(name))
 	}
 
 	if !ref.Host.Valid() && rec.Tool != store.ToolHuman {
@@ -642,7 +642,7 @@ func whoami(args []string) error {
 		fmt.Println("name:    none — it is assigned once a hook runs with the host detected")
 		return nil
 	}
-	fmt.Printf("name:    %s\n", deliver.CleanLine(name))
+	fmt.Printf("name:    %s\n", display.Line(name))
 	return nil
 }
 

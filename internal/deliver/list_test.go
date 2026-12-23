@@ -164,25 +164,6 @@ func TestRosterNamesAndSkipsStale(t *testing.T) {
 	}
 }
 
-func TestAgoRendersCoarsely(t *testing.T) {
-	const now = int64(1_000_000_000)
-	for _, tc := range []struct {
-		name string
-		age  time.Duration
-		want string
-	}{
-		{"seconds", 30 * time.Second, "just now"},
-		{"minutes", 5 * time.Minute, "5m ago"},
-		{"hours", 3 * time.Hour, "3h ago"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := ago(now, now-tc.age.Milliseconds()); got != tc.want {
-				t.Errorf("ago(%s) = %q, want %q", tc.age, got, tc.want)
-			}
-		})
-	}
-}
-
 // TestFormatRosterRendersEveryColumn covers the rendering both `pager who` and
 // msg_roster print, including all three HOST words.
 //

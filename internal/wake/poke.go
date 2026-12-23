@@ -1,6 +1,10 @@
-package deliver
+package wake
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/iMUngHee/pager/internal/display"
+)
 
 // PokeSentinel marks a prompt as pager's own wake poke rather than something a
 // person typed.
@@ -13,9 +17,7 @@ import "strings"
 // of the recipient's causal state, and would drop the recipient's inbound
 // pointer so its next reply loses its causal attribution.
 //
-// The sentinel travels in the poke body and hookio checks for it. It lives here
-// rather than in the wake package so the hook can recognise a poke without
-// depending on the code that sends one.
+// The sentinel travels in the poke body and hookio checks for it.
 //
 // Spoofing it is possible and uninteresting: suppressing the reset keeps the
 // recipient's replies at their real causal depth and preserves the epochs
@@ -33,6 +35,34 @@ const PokeRecoveryHint = " If mail is missing, run msg_list."
 // keeps running the binary it started with, so after an upgrade its pokes
 // still end this way, and a Codex queue may hold some from before.
 const legacyPokeRecoveryHint = " If it is not shown with this turn, run msg_list (or `pager ls`, which shows it without marking it read)."
+
+// PokeBody is the one line the recipient sees before its hook renders the mail.
+//
+// It deliberately carries no message text. The hook renders the batch on the
+// same turn, with the budget and truncation rules that live in one place, and a
+// second copy here would be a second delivery path.
+//
+// The sentinel keeps this from resetting the recipient's causal chain; see
+// PokeSentinel. The recovery hint names msg_list rather than `pager ls`
+// because only msg_list records that the mail was read — following a hint to
+// `pager ls` would show the message and then have the next hook inject it
+// again.
+//
+// tool is the sender's host ("claude" or "codex") and may be "". It is named
+// because the receiving host wraps the poke in its own framing — Claude Code
+// says "another Claude session sent a message" whatever the sender runs under —
+// so without it a Codex sender reads as Claude.
+func PokeBody(alias, label, tool string) string {
+	from := display.Label(label)
+	if from == "" {
+		from = "another session"
+	}
+	if tool != "" {
+		from += " (" + display.Label(tool) + " session)"
+	}
+	return "pager: new mail for " + display.Label(alias) + " from " + from + ". " + PokeSentinel +
+		PokeRecoveryHint
+}
 
 // IsPokePrompt recognizes a complete generated notification, not user text
 // quoting the marker or appending an instruction to the notification.

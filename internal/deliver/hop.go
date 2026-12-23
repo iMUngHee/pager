@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/store"
 )
 
@@ -165,7 +166,7 @@ func Send(ctx context.Context, st *store.Store, req SendRequest) (Sent, error) {
 			}
 		}
 		if req.ExpectSession != "" && recipient != req.ExpectSession {
-			return fmt.Errorf("%w: %s", ErrHolderChanged, CleanLine(req.Alias))
+			return fmt.Errorf("%w: %s", ErrHolderChanged, display.Line(req.Alias))
 		}
 
 		// A remote send takes the next number of the peer's current link

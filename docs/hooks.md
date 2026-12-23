@@ -47,7 +47,7 @@ only the hint is suppressed.
 
 **How a causality reset is decided** — all three conditions must hold. The
 event is `UserPromptSubmit`, the payload's `prompt` is not blank, and that
-`prompt` is not a complete generated notification (`deliver.IsPokePrompt`).
+`prompt` is not a complete generated notification (`wake.IsPokePrompt`).
 Quoted markers and notifications with appended user instructions remain user input. A host that resumes itself
 after a Stop injection has no prompt body of its own, so it does not reset, and
 sends going out then still count as `caused`.

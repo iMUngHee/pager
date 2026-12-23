@@ -1,0 +1,189 @@
+package codex
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+
+	_ "modernc.org/sqlite" // the driver behind the queue lock
+)
+
+// EnqueueOnce queues text for thread unless a submission ours recognises is
+// already waiting there, and reports whether it added one. Extra submissions
+// of ours are removed on the way, down to one.
+//
+// The check and the add are serialised across pager processes; the queue
+// itself is changed only through Codex's own methods. A Codex that cannot list
+// its queue gets nothing added, because the add would be unconditional.
+func EnqueueOnce(ctx context.Context, thread, text string, ours func(string) bool) (added bool, err error) {
+	err = withQueue(ctx, nil, func(c *client) error {
+		waiting, err := c.queued(ctx, thread, ours)
+		if err != nil {
+			return err
+		}
+		if len(waiting) > 0 {
+			return c.dequeue(ctx, thread, waiting[1:])
+		}
+		_, err = c.call(ctx, "thread/queue/add", map[string]any{
+			"threadId":            thread,
+			"clientUserMessageId": "pager-" + rand.Text(),
+			"input":               []map[string]string{{"type": "text", "text": text}},
+		})
+		added = err == nil
+		return err
+	})
+	return added, err
+}
+
+// RemoveQueued takes every submission ours recognises out of thread's queue.
+//
+// wanted is asked first, under the lock EnqueueOnce takes. When it says the
+// submissions are still needed nothing is removed, so a sender that queued one
+// for newer mail does not lose it to a reader finishing with older mail.
+func RemoveQueued(ctx context.Context, thread string, ours func(string) bool, wanted func(context.Context) (bool, error)) error {
+	return withQueue(ctx, wanted, func(c *client) error {
+		waiting, err := c.queued(ctx, thread, ours)
+		if err != nil {
+			return err
+		}
+		return c.dequeue(ctx, thread, waiting)
+	})
+}
+
+// withQueue runs fn on a new app-server conversation while holding the lock
+// that serialises pager's queue changes. When skip is given and answers true
+// under the lock, fn does not run and no process is started.
+//
+// The lock is a write transaction on an otherwise empty SQLite file: it works
+// the same on every platform and a process that dies releases it.
+func withQueue(ctx context.Context, skip func(context.Context) (bool, error), fn func(*client) error) error {
+	home, err := Home()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return err
+	}
+	dsn := url.URL{Scheme: "file", Opaque: filepath.Join(home, "pager-wake-lock.sqlite"), RawQuery: "_pragma=busy_timeout(2000)"}
+	gate, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return err
+	}
+	defer gate.Close()
+	conn, err := gate.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("lock Codex wake queue: %w", err)
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK") //nolint:errcheck // closing the file releases the lock too
+
+	if skip != nil {
+		if yes, err := skip(ctx); err != nil || yes {
+			return err
+		}
+	}
+	return withAppServer(ctx, fn)
+}
+
+// withAppServer runs fn against a `codex app-server` child and ends the child
+// afterwards.
+func withAppServer(ctx context.Context, fn func(*client) error) error {
+	cmd := exec.CommandContext(ctx, "codex", "app-server")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		in.Close()
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		in.Close()
+		return err
+	}
+	defer func() { in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	c, err := newClient(ctx, pipes{enc: json.NewEncoder(in), dec: json.NewDecoder(out)})
+	if err != nil {
+		return err
+	}
+	return fn(c)
+}
+
+// pipes is a child's stdin and stdout. Cancelling the context kills the child,
+// which is what ends a read that waits.
+type pipes struct {
+	enc *json.Encoder
+	dec *json.Decoder
+}
+
+func (p pipes) write(_ context.Context, message []byte) error {
+	return p.enc.Encode(json.RawMessage(message))
+}
+
+func (p pipes) read(context.Context) ([]byte, error) {
+	var raw json.RawMessage
+	err := p.dec.Decode(&raw)
+	return raw, err
+}
+
+// queued returns the ids of the text submissions on thread that ours
+// recognises, oldest first.
+func (c *client) queued(ctx context.Context, thread string, ours func(string) bool) ([]string, error) {
+	var ids []string
+	var cursor *string
+	for {
+		raw, err := c.call(ctx, "thread/queue/list", map[string]any{"threadId": thread, "cursor": cursor, "limit": 100})
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			Data *[]struct {
+				ID    string `json:"id"`
+				Input []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"input"`
+			} `json:"data"`
+			NextCursor *string `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return nil, err
+		}
+		if page.Data == nil {
+			return nil, errors.New("codex queue/list response has no data array")
+		}
+		for _, item := range *page.Data {
+			if len(item.Input) != 1 || item.Input[0].Type != "text" || !ours(item.Input[0].Text) {
+				continue
+			}
+			if item.ID == "" {
+				return nil, errors.New("codex queued notification has no id")
+			}
+			ids = append(ids, item.ID)
+		}
+		if page.NextCursor == nil {
+			return ids, nil
+		}
+		cursor = page.NextCursor
+	}
+}
+
+func (c *client) dequeue(ctx context.Context, thread string, ids []string) error {
+	for _, id := range ids {
+		if _, err := c.call(ctx, "thread/queue/delete", map[string]string{"threadId": thread, "queuedSubmissionId": id}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

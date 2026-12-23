@@ -839,7 +839,7 @@ func TestPokeDoesNotBecomeThePurpose(t *testing.T) {
 }
 
 func TestQuotedSentinelUpdatesPurposeAndEpoch(t *testing.T) {
-	for _, prompt := range []string{"Explain " + deliver.PokeSentinel, "Explain " + wake.PokeBody("inbox", "sender", ""), wake.PokeBody("inbox", "sender", "") + " Also do my work", wake.PokeBody("inbox", "sender", "") + "\nAlso do my work"} {
+	for _, prompt := range []string{"Explain " + wake.PokeSentinel, "Explain " + wake.PokeBody("inbox", "sender", ""), wake.PokeBody("inbox", "sender", "") + " Also do my work", wake.PokeBody("inbox", "sender", "") + "\nAlso do my work"} {
 		t.Run(prompt, func(t *testing.T) {
 			st := newEnv(t)
 			detectionOff(t)

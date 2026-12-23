@@ -42,7 +42,7 @@ Claude Code와 Codex CLI 모두 stdin으로 JSON을 받고, stdout에
 힌트뿐이다.
 
 **인과 리셋의 판정** — 세 조건을 모두 만족할 때만 리셋한다. 이벤트가 `UserPromptSubmit`이고,
-페이로드의 `prompt`가 공백이 아니고, 그 `prompt`가 완전한 자동 알림 형식(`deliver.IsPokePrompt`)이 아닐 때다.
+페이로드의 `prompt`가 공백이 아니고, 그 `prompt`가 완전한 자동 알림 형식(`wake.IsPokePrompt`)이 아닐 때다.
 마커를 인용하거나 알림 뒤에 지시를 덧붙인 입력은 사용자 입력으로 처리한다. 호스트가
 Stop 주입 뒤 스스로 재개하는 경우는 자기 프롬프트 본문이 없으므로 리셋되지 않고, 그때 나가는
 발신은 여전히 `caused`로 계산된다.

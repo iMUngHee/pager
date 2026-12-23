@@ -17,10 +17,10 @@ import (
 
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/dispatch"
+	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/sessionref"
 	"github.com/iMUngHee/pager/internal/store"
 	"github.com/iMUngHee/pager/internal/version"
-	"github.com/iMUngHee/pager/internal/wake"
 )
 
 const name = "pager"
@@ -254,7 +254,7 @@ func (s *Server) handleList(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	_, markErr := deliver.MarkListed(ctx, s.st, fresh)
 	var clearErr error
 	if markErr == nil && len(fresh) > 0 {
-		clearErr = wake.ClearCodexQueue(ctx, s.st, session)
+		clearErr = dispatch.ClearWakes(ctx, s.st, session)
 	}
 
 	// The rendering below reads the slice as it was scanned, before the stamp,
@@ -268,8 +268,8 @@ func (s *Server) handleList(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		// stand where pager's own provenance line goes; the label is one line
 		// by construction. The provenance line sits directly under the line
 		// that names the sender, as in hook delivery, however long the body.
-		lines := deliver.BodyLines(m.Body)
-		fmt.Fprintf(&sb, "#%d [%s] %s -> %s: %s\n", m.ID, m.State(), deliver.SanitizeLabel(m.Sender), deliver.CleanLine(m.Alias), lines[0])
+		lines := display.BodyLines(m.Body)
+		fmt.Fprintf(&sb, "#%d [%s] %s -> %s: %s\n", m.ID, m.State(), display.Label(m.Sender), display.Line(m.Alias), lines[0])
 		if m.PauseReason != "" {
 			sb.WriteString("  " + deliver.PauseSummary(m.PauseReason) + "\n")
 		}

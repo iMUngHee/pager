@@ -252,7 +252,7 @@ func TestAutomationReminderWakesButReadRetryDoesNot(t *testing.T) {
 	wakes := 0
 	req := Request{Target: "inbox", Body: "stalled", Automation: "gaebu", Metadata: deliver.Metadata{Kind: "failure", EventID: "finding-r1"}, Wake: func(_ context.Context, session, body string) wake.Result {
 		wakes++
-		if session != "recipient" || !deliver.IsPokePrompt(body) || !strings.Contains(body, "automation:gaebu") {
+		if session != "recipient" || !wake.IsPokePrompt(body) || !strings.Contains(body, "automation:gaebu") {
 			t.Errorf("bad wake %q: %q", session, body)
 		}
 		return wake.Result{Outcome: wake.Woken}

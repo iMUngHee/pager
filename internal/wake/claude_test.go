@@ -14,8 +14,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/iMUngHee/pager/internal/deliver"
 )
 
 // Sockets live under a short directory on purpose. A unix socket path is capped
@@ -209,7 +207,7 @@ func TestPokeAuthenticatesThenSends(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), Deadline)
 	defer cancel()
-	if err := w.poke(ctx, "s1", "body "+deliver.PokeSentinel); err != nil {
+	if err := w.poke(ctx, "s1", "body "+PokeSentinel); err != nil {
 		t.Fatalf("poke: %v", err)
 	}
 

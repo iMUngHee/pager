@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/iMUngHee/pager/internal/codex/codextest"
 	"github.com/iMUngHee/pager/internal/sessionref"
 	"github.com/iMUngHee/pager/internal/wake"
 )
@@ -14,6 +15,7 @@ import (
 // its own bookkeeping. Only pinned when unset, so a test that needs wake to run
 // can still set PAGER_WAKE=on with HOME pointed at an empty directory.
 func TestMain(m *testing.M) {
+	codextest.ServeIfFixture()
 	if os.Getenv("PAGER_CLIENT") == "" {
 		os.Setenv("PAGER_CLIENT", "none")
 	}
