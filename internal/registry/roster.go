@@ -82,9 +82,10 @@ func Roster(ctx context.Context, st *store.Store, staleAfter time.Duration, prob
 		return RosterView{}, err
 	}
 	var view RosterView
+	now := st.Now()
 	for _, e := range entries {
 		session := presence.Session{ID: e.SessionID, Tool: e.Tool, Heartbeat: e.LastSeen, HostPID: e.HostPid, HostStart: e.HostStart}
-		e.State = presence.Classify(session, probe(ctx, session), st.Now(), staleAfter)
+		e.State = presence.Classify(session, probe(ctx, session), now, staleAfter)
 		if opts.All || e.State.Visible() {
 			view.Entries = append(view.Entries, e)
 		} else if !e.State.Gone {

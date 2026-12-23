@@ -751,3 +751,28 @@ func TestResolveExactIgnoresWiderTiers(t *testing.T) {
 		t.Errorf("ResolveExact(old@bo) = %+v, %v; want ErrNoTarget", got, err)
 	}
 }
+
+// TestResolveTargetJudgesEveryCandidateAtOneTime: observing a quiet session can
+// take a while, and two candidates heard from at the same moment must not end
+// up on different sides of the staleness line because one was looked at later.
+func TestResolveTargetJudgesEveryCandidateAtOneTime(t *testing.T) {
+	st, fake := storetest.Open(t)
+	storetest.AddSession(t, st, "quiet", workspace, "")
+	mustSetAlias(t, st, "bx", "quiet")
+	fake.Advance(2 * time.Second)
+	for alias, session := range map[string]string{"ax": "first", "cx": "last"} {
+		storetest.AddSession(t, st, session, workspace, "")
+		mustSetAlias(t, st, alias, session)
+	}
+	fake.Advance(stale - 500*time.Millisecond)
+
+	slow := func(context.Context, presence.Session) presence.Evidence {
+		fake.Advance(time.Second)
+		return presence.Evidence{}
+	}
+	got, err := ResolveTarget(t.Context(), st, "x", stale, slow)
+	var ambiguous *AmbiguousError
+	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
+		t.Fatalf("ResolveTarget(x) = %+v, %v; want ax and cx reported as ambiguous", got, err)
+	}
+}

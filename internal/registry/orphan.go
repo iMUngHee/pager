@@ -87,8 +87,9 @@ func OrphanAliases(ctx context.Context, st *store.Store, root, tool string, stal
 		return nil, err
 	}
 	var orphans []Orphan
+	now := st.Now()
 	for _, c := range candidates {
-		if c.session.ID == "" || presence.Classify(c.session, probe(ctx, c.session), st.Now(), staleAfter).Gone {
+		if c.session.ID == "" || presence.Classify(c.session, probe(ctx, c.session), now, staleAfter).Gone {
 			orphans = append(orphans, c.orphan)
 		}
 	}

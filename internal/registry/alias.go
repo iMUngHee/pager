@@ -164,6 +164,7 @@ func ResolveExact(ctx context.Context, st *store.Store, alias string) (Target, e
 // whatever the observation says, and observing can wait on a daemon.
 func visibleTargets(ctx context.Context, st *store.Store, found []Target, staleAfter time.Duration, probe presence.Probe) ([]Target, error) {
 	var visible []Target
+	now := st.Now() // once: a slow probe must not age the candidates after it
 	for _, t := range found {
 		s, ok, err := readSession(ctx, st, t.SessionID)
 		if err != nil {
@@ -172,9 +173,9 @@ func visibleTargets(ctx context.Context, st *store.Store, found []Target, staleA
 		if !ok {
 			continue
 		}
-		state := presence.Classify(s, presence.Evidence{}, st.Now(), staleAfter)
+		state := presence.Classify(s, presence.Evidence{}, now, staleAfter)
 		if !state.Recent {
-			state = presence.Classify(s, probe(ctx, s), st.Now(), staleAfter)
+			state = presence.Classify(s, probe(ctx, s), now, staleAfter)
 		}
 		if state.Visible() {
 			visible = append(visible, t)
