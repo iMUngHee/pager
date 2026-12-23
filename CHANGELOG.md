@@ -18,6 +18,23 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.12.0 — 2026-12-24
+
+An app can show new mail at once instead of asking for it every few seconds.
+
+### Added
+
+- `pager wait --after <id>` holds on until mail newer than that id is in the inbox,
+  then prints `ready`, or `timeout` after `--timeout`. In 20 sends the wait answered
+  54 ms after the send began (median), 104 ms at most. It ends when its stdin closes,
+  so it does not outlive the app. (2dff1d6)
+
+### Upgrading
+
+No schema or relay protocol change, so an older binary can still open the store and
+relay with this one. An older `pager` refuses `wait`: an app should go on polling then.
+MCP servers need no restart for this release.
+
 ## 0.11.0 — 2026-12-24
 
 A person's inbox can take mail back, and no longer grows forever.
