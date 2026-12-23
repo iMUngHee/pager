@@ -1,0 +1,12 @@
+#!/bin/sh
+# Enabled by `make hooks`. Runs the full gate on the checkout being pushed.
+
+# git sets these for a hook, and they would point any git command a check runs
+# at this repository.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+
+if ! git diff --quiet HEAD --; then
+	echo "pre-push: uncommitted changes are present; the gate checks them, not only what is pushed" >&2
+fi
+# stdin lists the refs being pushed; tests must not read it.
+exec make --no-print-directory check </dev/null

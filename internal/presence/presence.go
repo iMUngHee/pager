@@ -4,6 +4,8 @@ package presence
 import (
 	"context"
 	"time"
+
+	"github.com/iMUngHee/pager/internal/sessionref"
 )
 
 // Session is the recorded identity needed for a presence observation.
@@ -38,7 +40,7 @@ func Classify(s Session, evidence Evidence, now int64, stale time.Duration) Stat
 		evidence.Thread = "unknown"
 	}
 	state := State{Evidence: evidence, Recent: s.Heartbeat >= now-stale.Milliseconds()}
-	if s.Tool == "codex" {
+	if s.Tool == sessionref.Codex {
 		state.Available = evidence.Thread == "active" || evidence.Thread == "idle"
 	} else if s.Tool == "claude" {
 		state.Available = evidence.Host == "live"

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/iMUngHee/pager/internal/presence"
+	"github.com/iMUngHee/pager/internal/sessionref"
 	"github.com/iMUngHee/pager/internal/store"
 )
 
@@ -55,7 +56,7 @@ func ToolOf(ctx context.Context, q store.Querier, session string) (string, error
 // staleAfter. The id comes from the client, so it counts only once one has.
 func FreshCodex(ctx context.Context, st *store.Store, thread string, staleAfter time.Duration) (bool, error) {
 	s, ok, err := readSession(ctx, st, thread)
-	return ok && s.Tool == "codex" && s.Heartbeat >= st.Now()-staleAfter.Milliseconds(), err
+	return ok && s.Tool == sessionref.Codex && s.Heartbeat >= st.Now()-staleAfter.Milliseconds(), err
 }
 
 // readSession reads what presence judges a session by. A session the store has

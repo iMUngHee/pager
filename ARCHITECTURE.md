@@ -1,0 +1,180 @@
+# Architecture
+
+How pager is put together and why. What it promises its users is in
+[README.md](README.md) and [docs/](docs/reference.md); the rules for changing it
+are in [CONVENTIONS.md](CONVENTIONS.md).
+
+pager has no server. Every command, hook and MCP call is a short process, or one
+MCP process per session, that opens the same SQLite file, does its work and lets
+go. Different versions of the binary can have that file open at once.
+
+## Components
+
+| Package | Owns |
+| --- | --- |
+| `cmd/pager` | The CLI: arguments, exit codes, what a terminal or `--json` prints. `main.go` lists the commands; each group has its own file |
+| `internal/hookio` | The hook contract: JSON in, one JSON object out, silence on failure. The only automatic delivery path |
+| `internal/mcpsrv` | The MCP tools and the caller identity they accept |
+| `internal/dispatch` | One send from start to finish: resolve, store, look at who is there, poke |
+| `internal/relay` | Mail between two stores as lines of JSON: `Out`, `In`, `Ack`, `Wait`, and the `--force` cancellations |
+| `internal/deliver` | Messages: the only insert, causal depth, the delivery lease, what reading records, the loop breaker |
+| `internal/registry` | Who is on this machine: aliases, resolving a target to one, the roster, stranded names |
+| `internal/peers` | The other stores mail is relayed with, their links and their sequence numbers |
+| `internal/presence` | What a recorded session's hook age and runtime say about it. It reads no database |
+| `internal/sessionref` | Which session a caller is: host process detection and the order of the tiers |
+| `internal/wake` | Poking a session through its host. It reads no database |
+| `internal/codex` | Talking to the user's Codex installation: the wake queue and the managed daemon |
+| `internal/store` | The file: connections, transactions, schema, session records, prune and archive |
+| `internal/display` | Making text from another session safe to print, and shared wording |
+| `internal/clock`, `internal/version` | The time source; the release name |
+
+`internal/policy` is tests only: it reads the source and enforces what this
+document and the conventions say. `internal/codex/codextest` and
+`internal/store/storetest` support the tests of other packages.
+
+### Rows
+
+A table has one package that decides what its rows mean, and the exceptions are
+these.
+
+| Rows | Decided by | Also written by |
+| --- | --- | --- |
+| `messages` | `deliver` | `peers` renumbers `dst_*` when a link is replaced; `relay` records `relayed_at` and `relay_result`; `store` prunes |
+| `sessions` | `store` (`RecordSession`) | `deliver` moves the causal epoch; `registry` spends the orphan hint |
+| `aliases` | `registry` | `store` keeps a live session's aliases fresh in `RecordSession` |
+| `peers`, `store_identity` | `peers` | the first migration that has them creates the identity |
+| `peer_links` | `relay`, which advances the received mark with the import | |
+| `loop_guard` | `deliver` | `store` prunes |
+| `meta` | `store` | |
+
+## Layers and dependencies
+
+From the bottom: base, store, host, domain, flow, entry. A layer uses the ones
+below it. Store and host do not know each other: store is about the file, host
+is about the programs around it. Domain decides from rows, so it never pokes or
+starts anything; the one thing it may ask of a host is whether a session is
+alive, through a `presence.Probe` its caller hands it. Flow is where the two
+halves meet.
+
+The allowed edges, with the few inside a layer, are the `layers` table in
+[internal/policy/policy_test.go](internal/policy/policy_test.go). That table is
+the policy; this section only explains it. The same file lists the packages that
+may import SQL, sockets, HTTP or `os/exec`.
+
+## Boundaries
+
+**Text from another session.** Bodies, labels, aliases and purposes were written
+by someone else's agent and end up beside text pager writes. They are stored as
+they came and made safe where they are shown, by `display.Line`, `Label`, `Clip`
+and `BodyLines`, so a row older than a rule is covered too. A new place that
+prints stored text goes through one of them.
+
+**Who is calling.** `sessionref.Resolver` answers for the CLI. MCP takes the
+session from the call's `_meta.threadId` when Codex supplies it and requires a
+hook to have recorded it recently (`registry.FreshCodex`); there is no tool
+argument for it. No identity means the send is refused.
+[docs/session-binding.md](docs/session-binding.md) is the contract.
+
+**Lines from another store.** `relay.lineReader` bounds a line and `importOne`
+validates it before anything is stored. Import, the received mark and a
+rejection's record commit together, which is what makes a repeated line a
+duplicate. The wire contract is in
+[docs/reference.md](docs/reference.md#relaying-between-stores).
+
+**Hosts.** `wake` checks with the kernel that the endpoint belongs to the
+recorded process before it writes to a Claude inbox, where the system can say.
+`codex` serialises pager's queue edits with a lock file of its own in the Codex
+home and never opens Codex's database.
+
+**The file.** The store directory is 0700 and the database 0600. Nothing in
+pager listens on or connects to a network address; the sockets are local.
+
+### Resources
+
+| Resource | Taken by | Released or bounded by |
+| --- | --- | --- |
+| Write lock | `Store.WriteTx`, `Store.Exec`, a migration | The end of the call; no host is asked while it is held |
+| Delivery lease | `deliver.Claim` | `ConfirmDelivery` with its token, or expiry, after which the mail is offered again |
+| Prune gate | `Store.PruneOpportunistic`, `PruneNow` | Its token, or a 10-minute lease |
+| Codex queue lock | `codex.withQueue` | The end of the conversation; a dead process releases it |
+| `codex app-server` child | `codex.withAppServer` | Killed and waited for before the call returns |
+| Hook run, poke | `hookio.Deadline`, `wake.Deadline` | 5 seconds each |
+
+## Extension paths
+
+**A command.** A `func(args []string) error` in the `cmd/pager` file of its group
+and its line in the `commands` table, calling a domain or flow function that
+returns values. `inbox` over `deliver.Inboxes` is a small one. Rules a second
+front end would need do not belong in the command.
+
+**An MCP tool.** Register it in `mcpsrv.register`; take the caller from
+`Server.session`.
+
+**A column.** Append a migration in `internal/store/schema.go` and its digest in
+`TestMigrationsAreAppendOnly`. If messages carry it, extend the `message` struct
+in `internal/deliver/message.go`, the archive's `Record` and, when it crosses
+stores, the relay record.
+
+**A question about the database.** A function taking `store.Querier` in the
+package that decides those rows. It then works inside a transaction too:
+`registry.ToolOf` and `store.ID` are used both ways.
+
+**A host to wake.** Implement `waker` in `internal/wake` and add it to
+`adapters`. Its conversation with the host lives beside it, or in its own host
+package once something else needs it too, as with `internal/codex`.
+
+**A package.** Place it in the `layers` table and in Components above.
+
+## Decisions
+
+- **Mail is stored before anyone is told.** A poke or a lookup that fails
+  afterwards is reported beside the message id, never as a failed send, because
+  a retry would send it twice (`dispatch.Send`).
+- **A hook prints, then confirms.** Dying in between repeats a message; the
+  other order would lose it (`hookio.Run`).
+- **Hooks fail open, everything else fails closed.** A hook that breaks a
+  session is worse than late mail; a send from an unknown caller is worse than
+  no send.
+- **The schema only grows.** An MCP server started before an upgrade keeps
+  running its old statements on the migrated file. A binary refuses to open a
+  store newer than itself.
+- **An open that has nothing to migrate takes no lock.** Every hook opens the
+  store, and used to queue behind whichever session was writing (`store.migrate`).
+- **The Codex daemon is asked late.** It can take a second to answer, so a send
+  asks only for a name fragment that matches a session gone quiet, and a hook
+  asks nothing once the orphan hint is spent.
+- **Every candidate is judged at one time.** `ResolveTarget`, `Roster` and
+  `OrphanAliases` read the clock once, so two sessions with the same heartbeat
+  cannot fall on different sides of the staleness limit.
+- **Lookups live with their rows, not in one data layer.** The correctness of
+  delivery is in exact SQL conditions, and a repository layer would separate
+  them from the rule each enforces.
+- **Queue edits hold their lock through the conversation.** Two pagers that both
+  saw no poke would both add one (`codex.EnqueueOnce`).
+
+## Debt
+
+- `RecordSession` and `SessionByHost` are session rules living in `store`. They
+  stay because `registry` would gain nothing but the move, and most tests set
+  themselves up through them.
+- `store` renews aliases in `RecordSession`, so two packages know what an alias
+  heartbeat means.
+- `relay.Out` only reads, but takes the write lock to see one state of the
+  store. A deferred transaction would give it the same view without the lock;
+  nothing measured says that it matters yet.
+
+## Open decisions
+
+**Queue edits through the Codex daemon.** Each edit starts `codex app-server`.
+Measured with Codex 0.180.0 on Linux, five fresh connections each, the median to
+finish `initialize` and `thread/queue/list` was 29.36 ms over stdio against
+0.35 ms over the managed daemon's socket. Adding and deleting over the socket
+have not been tried. Proposal: verify those two, then prefer the socket and fall
+back to stdio when it cannot be reached; keep the recheck under the lock, and
+never resend after a write whose answer was lost. `codex.transport` already
+separates the conversation from what carries it.
+
+**CI.** The gate runs in a clone that enabled the hook and nowhere else, and only
+on that clone's system; the other systems are vetted, not run
+([PLATFORMS.md](PLATFORMS.md) lists what is pending). Proposal: a workflow that
+runs `make check` on Linux, macOS and Windows.

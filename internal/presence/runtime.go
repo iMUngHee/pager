@@ -47,7 +47,7 @@ func newProbe(host Probe, threads func(context.Context) (map[string]string, erro
 	var states map[string]string
 	return func(ctx context.Context, s Session) Evidence {
 		e := host(ctx, s)
-		if s.Tool == "codex" {
+		if s.Tool == sessionref.Codex {
 			// Partial observations remain useful; failure leaves every missing ID unknown.
 			once.Do(func() { states, _ = threads(ctx) })
 			if state := states[s.ID]; state != "" {

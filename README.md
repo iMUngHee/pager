@@ -199,6 +199,9 @@ writes itself.
 Korean versions of all four are alongside them as `*.ko.md`.
 [CHANGELOG.md](CHANGELOG.md) has the patch notes for every release.
 
+To change pager itself, start from [AGENTS.md](AGENTS.md): it has the commands
+and links to the architecture and the conventions.
+
 ## Releasing
 
 Every version bump comes with patch notes, in the same commit:

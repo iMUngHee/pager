@@ -20,11 +20,11 @@ BACKUPS ?= 3
 
 export CGO_ENABLED := 0
 
-.PHONY: help build reinstall rollback smoke test vet fmt check clean
+.PHONY: help build reinstall rollback smoke test vet fmt check check-fast check-format staticcheck cross-vet check-mod hooks clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
-		awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-10s\033[0m %s\n",$$1,$$2}'
+		awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
 
 # smoke is the gate a binary passes before it is allowed to serve live hooks.
 #
@@ -99,7 +99,35 @@ vet: ## Run go vet
 fmt: ## Format all Go sources
 	go fmt ./...
 
-check: fmt vet test ## Format, vet, then test
+check-format: ## Fail when a Go source is not formatted
+	@files=$$(gofmt -l .) || exit 1; \
+	 test -z "$$files" || { echo "not formatted — run: make fmt" >&2; echo "$$files" >&2; exit 1; }
+
+# Run by version, so every clone uses the one the rules were checked against
+# without a tool dependency in go.mod.
+STATICCHECK := honnef.co/go/tools/cmd/staticcheck@v0.8.2
+
+staticcheck: ## Run staticcheck
+	go run $(STATICCHECK) ./...
+
+# The host adapters have a file per system; vet compiles the ones, tests
+# included, that this machine never builds.
+cross-vet: ## Vet the sources of the other supported systems
+	GOOS=windows GOARCH=amd64 go vet ./...
+	GOOS=darwin GOARCH=arm64 go vet ./...
+
+check-mod: ## Fail when go.mod or go.sum is not tidy
+	@go mod tidy -diff || { echo "not tidy — run: go mod tidy" >&2; exit 1; }
+
+# The fast tier reads the code; the full one also runs it. Neither writes to
+# the tree. pre-push runs the full tier.
+check-fast: check-format vet staticcheck ## Fast gate: format, vet, staticcheck and the source rules
+	go test ./internal/policy ./internal/version
+
+check: check-fast check-mod cross-vet test ## Full gate: the fast one, other systems and every test
+
+hooks: ## Run the full gate before each push from this clone
+	git config core.hooksPath scripts/hooks
 
 clean: ## Remove build output
 	@rm -f "$(BIN).new"

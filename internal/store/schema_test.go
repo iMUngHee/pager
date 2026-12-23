@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -186,6 +187,23 @@ func TestMigrationsAreAppendOnly(t *testing.T) {
 		if got != want[i] {
 			t.Errorf("migrations[%d] digest = %s, want %s\n"+
 				"you edited a frozen migration; append a new entry instead", i, got, want[i])
+		}
+	}
+}
+
+// TestMigrationsAreAdditive: an MCP server keeps running its old binary on a
+// store a newer one has migrated, so the previous release's statements have to
+// go on working. An index may be replaced; a table or column may not go away.
+func TestMigrationsAreAdditive(t *testing.T) {
+	removes := regexp.MustCompile(`(?i)\bDROP\s+(TABLE|COLUMN)\b|\bRENAME\b`)
+	for _, sample := range []string{"ALTER TABLE messages DROP COLUMN task", "alter table a rename to b", "DROP TABLE meta"} {
+		if !removes.MatchString(sample) {
+			t.Errorf("%q would not be noticed", sample)
+		}
+	}
+	for i, m := range migrations {
+		if found := removes.FindString(m); found != "" {
+			t.Errorf("migrations[%d] has %q — add beside the old shape and stop writing it instead", i, found)
 		}
 	}
 }

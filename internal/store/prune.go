@@ -10,8 +10,7 @@ import (
 	"time"
 )
 
-// Retention defaults. The plan records these as estimates — no production
-// signal informed them.
+// Retention defaults. These are estimates: no production signal informed them.
 const (
 	// DefaultRetention is how long a delivered message survives before prune
 	// deletes it. It is far longer than the injection window (72h), so the
