@@ -206,20 +206,36 @@ func Run(ctx context.Context, event string, stdin io.Reader, stdout io.Writer) {
 // that. os.Remove alone is not an atomic take: on macOS (APFS) concurrent
 // unlinks of one path can each report success. The removal that follows the
 // rename races nobody, and only the call whose name still holds the file can
-// remove it, so at most one call takes the credit. What cannot be removed is
-// put back, so it stays in the way of the next startup's credit as before.
+// remove it, so at most one call takes the credit. On Windows several renames
+// that began together can each report success while the file ends up with the
+// last one; the others find nothing to remove, which means it was taken. A
+// rename that meets the removal itself is refused there until the file is gone,
+// so a refusal is asked again for a moment before it counts as a failure. What
+// cannot be removed is put back, so it stays in the way of the next startup's
+// credit as before.
 func startupDeliveryCredit(path, session string, remember bool) (bool, error) {
 	marker := fmt.Sprintf("%s.startup-%x", path, sha256.Sum256([]byte(session)))
 	if !remember {
 		claim := marker + ".taken-" + rand.Text()
 		err := os.Rename(marker, claim)
+		for range 20 {
+			if err == nil || errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+			err = os.Rename(marker, claim)
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
 		if err != nil {
 			return false, err
 		}
-		if err := os.Remove(claim); err != nil {
+		err = os.Remove(claim)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
 			_ = os.Rename(claim, marker)
 			return false, err
 		}

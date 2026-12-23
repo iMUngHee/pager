@@ -211,27 +211,30 @@ func TestStartupCreditIsIsolatedAndConsumedAtomically(t *testing.T) {
 			t.Fatalf("another store/session consumed credit: got=%v err=%v", got, err)
 		}
 	}
-	results := make(chan bool, 16)
-	var workers sync.WaitGroup
-	for range cap(results) {
-		workers.Go(func() {
-			got, err := startupDeliveryCredit(path, "s1", false)
-			if err != nil {
-				t.Error(err)
+	// How the calls interleave differs from run to run, so they race many times.
+	for round := range 50 {
+		if round > 0 {
+			if _, err := startupDeliveryCredit(path, "s1", true); err != nil {
+				t.Fatal(err)
 			}
-			results <- got
-		})
-	}
-	workers.Wait()
-	close(results)
-	taken := 0
-	for got := range results {
-		if got {
-			taken++
 		}
-	}
-	if taken != 1 {
-		t.Fatalf("credit consumed %d times, want exactly once", taken)
+		var taken atomic.Int32
+		var workers sync.WaitGroup
+		for range 16 {
+			workers.Go(func() {
+				got, err := startupDeliveryCredit(path, "s1", false)
+				if err != nil {
+					t.Error(err)
+				}
+				if got {
+					taken.Add(1)
+				}
+			})
+		}
+		workers.Wait()
+		if n := taken.Load(); n != 1 {
+			t.Fatalf("round %d: credit consumed %d times, want exactly once", round, n)
+		}
 	}
 	if left, err := filepath.Glob(path + ".startup-*"); err != nil || len(left) != 0 {
 		t.Fatalf("consuming the credit left sidecars behind: %v %v", left, err)
