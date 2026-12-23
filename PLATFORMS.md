@@ -38,9 +38,17 @@
 - `.github/workflows/check.yml` runs `make check` natively on GitHub's current
   Linux, macOS arm64 and Windows amd64 images, with the Go version `go.mod` asks
   for. The first runs, on 2026-12-24, passed on Linux and macOS and found the
-  startup credit race on Windows, fixed in the same release.
+  startup credit race on Windows. 0.9.2 fixed it only in part; 0.9.3 ends it by
+  keeping the credit in the database.
 - The suite stands in for the hosts: no real Claude Code or Codex is reached on
   those machines.
+
+## Codex wakes through the daemon (0.9.3)
+
+- Linux, Codex 0.180.0, 2026-12-24: queue list, add and delete over the managed
+  daemon's socket, and `pager send` to the resulting model request, run against
+  an isolated `CODEX_HOME` with a stand-in model.
+- macOS and Windows: only the test suite's stand-in daemon has been used.
 
 ## Pending checks
 

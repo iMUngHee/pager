@@ -18,6 +18,31 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.9.3 — 2026-12-24
+
+An idle Codex session takes its turn as soon as mail arrives, and the Windows
+problem 0.9.2 claimed to fix is gone.
+
+### Changed
+
+- Pokes to Codex go through its running daemon when there is one. An idle session
+  that daemon has loaded starts its turn about 18 ms after `pager send`, where it
+  took about 9.7 s. Without a daemon the `codex` CLI is used as before. pager
+  never starts a daemon. (da90bcc)
+
+### Fixed
+
+- On Windows, overlapping hooks of one Codex session could still fail on the
+  record of mail delivered at startup; the 0.9.2 fix was incomplete. The record
+  is now a row in the store instead of a file, so exactly one hook takes it on
+  every system. No mail was lost. (2af1c12)
+
+### Upgrading
+
+No schema or relay protocol change, so an older binary can still open the store
+and relay with this one. Restart MCP servers for the faster pokes. A Codex session
+that starts on 0.9.2 and takes its first prompt on 0.9.3 may run one empty turn.
+
 ## 0.9.2 — 2026-12-24
 
 The waits 0.9.1 left are shorter, and every push is now tested on Linux, macOS
