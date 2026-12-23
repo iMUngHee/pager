@@ -18,6 +18,28 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.11.0 — 2026-12-24
+
+A person's inbox can take mail back, and no longer grows forever.
+
+### Added
+
+- `pager read --undo <id>...` marks mail as unread, so `pager ls --waiting` lists it
+  again. Mail a hook has delivered is refused, and no hook delivers mail twice
+  because of it. (d7a4c19)
+
+### Fixed
+
+- Mail in a person's inbox was never deleted, because only a hook marks mail as
+  delivered and a person has none. It is now archived and deleted 30 days after it
+  was read. Unread mail is kept. (d7a4c19)
+
+### Upgrading
+
+No schema or relay protocol change, so an older binary can still open the store and
+relay with this one. An older `pager` refuses `--undo` and changes nothing. MCP servers
+need no restart for this release.
+
 ## 0.10.0 — 2026-12-24
 
 Programs can read pager's lists without taking a table apart.
