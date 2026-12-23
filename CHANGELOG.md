@@ -18,6 +18,41 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.9.1 — 2026-12-24
+
+pager waits for less: a reader no longer queues behind a writer, and a Codex
+daemon that does not answer no longer holds up a prompt or a send.
+
+Times below were measured on Linux with a store of 5769 messages and 771
+sessions.
+
+### Changed
+
+- `make check` no longer formats the sources. It fails when they are not
+  formatted, and also runs staticcheck, checks that `go.mod` is tidy and vets
+  the Windows and macOS sources. `make check-fast` leaves out the behaviour
+  tests; `make hooks` runs the full gate before each push. (7d82eaf)
+
+### Fixed
+
+- Commands and hooks opened the store under an exclusive lock even with nothing
+  to migrate, and hooks took it again to ask whether to prune. `pager who` and
+  `pager relay id` stayed blocked for as long as another session was writing;
+  with the lock held they now finish in 15 ms and 3 ms. (54587ea)
+- A Codex session that had already shown its orphaned-name hint still asked the
+  Codex daemon on every prompt. A daemon that did not answer held each prompt
+  for one second; that hook now takes 3 ms. (e0ccee6)
+- Sending to a local name asked the Codex daemon even when the answer could not
+  change anything, with the same one-second wait. It is now asked only when a
+  name fragment matches a session that has gone quiet. (299fec6, 2d376f3)
+- A name fragment matching two sessions last heard from at the same moment could
+  reach one of them instead of being refused as ambiguous. (30f9ba3)
+
+### Upgrading
+
+No schema or relay protocol change, so an older binary can still open the store
+and relay with this one. Restart MCP servers to pick up the send fixes.
+
 ## 0.9.0 — 2026-12-22
 
 A person can hold an inbox, and an app can serve it through the CLI.

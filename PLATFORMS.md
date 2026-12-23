@@ -26,8 +26,17 @@
 - Windows filename rules exclude `?`; its path regression runs on other systems.
   Literal `#` and `%` filenames are covered on every platform by the test suite.
 
+## Store opening and layers (0.9.1)
+
+- Linux, Go 1.27.4, 2026-12-24: `make check` passes (race detector, every
+  package), and so does the pre-push hook against a scratch repository.
+- macOS arm64 and Windows amd64: `go vet` passes on the sources and tests.
+  Nothing was run there.
+
 ## Pending checks
 
+- macOS and Windows: run the 0.9.1 suite natively, and `make hooks` followed by
+  a push. The hook needs `sh` and `make`, and the Makefile bash.
 - Windows: run the 0.8.0 suite natively, including custom archive paths and
   literal URI punctuation. macOS/Windows: run an automation send from an OS
   timer (launchd, Task Scheduler). Consistent database path spelling
