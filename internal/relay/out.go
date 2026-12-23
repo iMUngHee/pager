@@ -2,7 +2,6 @@ package relay
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"io"
 	"strings"
@@ -17,9 +16,9 @@ import (
 //
 // It is a pure read: nothing is marked when a line is written, so until a
 // final result is acknowledged every run emits the same pending records in the
-// same order. Everything a record says is read inside one transaction and only
-// written out after it ends, so a concurrent rebind or new-id is seen entirely
-// before or entirely after, and no output happens under the write lock.
+// same order. Everything a record says is read inside one read transaction, so
+// a concurrent rebind or new-id is seen entirely before or entirely after, and
+// is written out once that transaction has ended.
 func Out(ctx context.Context, st *store.Store, peer string, limit int, w io.Writer) error {
 	name, err := peers.NormalizeName(peer)
 	if err != nil {
@@ -30,8 +29,7 @@ func Out(ctx context.Context, st *store.Store, peer string, limit int, w io.Writ
 	}
 
 	var records []Record
-	err = st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
-		records = records[:0]
+	err = st.ReadTx(ctx, func(ctx context.Context, c store.Querier) error {
 		p, err := readPeer(ctx, c, name)
 		if err != nil {
 			return err

@@ -62,7 +62,7 @@ var confined = map[string][]string{
 // queries are the store's own methods. Calling one needs no import, so the
 // packages that may are checked by the call.
 var (
-	queries    = []string{"DB", "Exec", "ExecContext", "QueryContext", "QueryRowContext", "WriteTx"}
+	queries    = []string{"DB", "Exec", "ExecContext", "QueryContext", "QueryRowContext", "ReadTx", "WriteTx"}
 	statements = confined["database/sql"]
 )
 

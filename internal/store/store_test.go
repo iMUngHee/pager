@@ -892,6 +892,34 @@ func TestOpeningACurrentDatabaseNeedsNoWriteLock(t *testing.T) {
 	}
 }
 
+// A view that moved between two queries could pair one state's mail with
+// another state's address.
+func TestReadTxKeepsOneView(t *testing.T) {
+	st, _ := newStore(t)
+	count := func(ctx context.Context, q Querier) (n int) {
+		t.Helper()
+		if err := q.QueryRowContext(ctx, "SELECT count(*) FROM sessions").Scan(&n); err != nil {
+			t.Fatalf("count sessions: %v", err)
+		}
+		return n
+	}
+	if err := st.ReadTx(t.Context(), func(ctx context.Context, q Querier) error {
+		before := count(ctx, q)
+		if err := st.RecordSession(ctx, SessionRecord{ID: "s1", Tool: "claude", Root: "/tmp/ws"}); err != nil {
+			return fmt.Errorf("write during a read transaction: %w", err)
+		}
+		if after := count(ctx, q); after != before {
+			t.Errorf("a row committed meanwhile changed the view: %d, then %d", before, after)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t.Context(), st); n != 1 {
+		t.Errorf("%d sessions after it, want the one written", n)
+	}
+}
+
 // The gate is asked on every hook and wins once a day. The other calls must not
 // take the write lock to learn that they lost.
 func TestAClosedPruneGateNeedsNoWriteLock(t *testing.T) {

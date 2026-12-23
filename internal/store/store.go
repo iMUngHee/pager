@@ -110,8 +110,8 @@ func (s *Store) Close() error { return s.db.Close() }
 // column in the schema. It comes from the injected clock, so a test can move it.
 func (s *Store) Now() int64 { return s.clock.Now().UnixMilli() }
 
-// Querier reads the database. A *Store reads what is committed; the connection
-// WriteTx hands out reads through that transaction. A lookup written against
+// Querier reads the database. A *Store reads what is committed; what WriteTx
+// and ReadTx hand out reads through that transaction. A lookup written against
 // Querier serves both, so a rule needs no second copy to run inside a
 // transaction.
 type Querier interface {
@@ -218,7 +218,7 @@ func (s *Store) Exec(ctx context.Context, query string, args ...any) (sql.Result
 // migrate is: database/sql cannot express IMMEDIATE.
 func (s *Store) WriteTx(ctx context.Context, fn func(context.Context, *sql.Conn) error) error {
 	for attempt := 0; ; attempt++ {
-		err := s.writeTxOnce(ctx, fn)
+		err := s.tx(ctx, "BEGIN IMMEDIATE", fn)
 		if err == nil || !isBusy(err) || attempt >= busyRetries {
 			return err
 		}
@@ -230,15 +230,23 @@ func (s *Store) WriteTx(ctx context.Context, fn func(context.Context, *sql.Conn)
 	}
 }
 
-func (s *Store) writeTxOnce(ctx context.Context, fn func(context.Context, *sql.Conn) error) (err error) {
+// ReadTx runs fn against one unchanging view of the store, for an answer that
+// takes several queries. It neither waits for a writer nor holds one up: under
+// WAL the view is fixed by the first read, and what commits later is not in it.
+func (s *Store) ReadTx(ctx context.Context, fn func(context.Context, Querier) error) error {
+	return s.tx(ctx, "BEGIN DEFERRED", func(ctx context.Context, c *sql.Conn) error { return fn(ctx, c) })
+}
+
+// tx runs fn on one dedicated connection between begin and a commit.
+func (s *Store) tx(ctx context.Context, begin string, fn func(context.Context, *sql.Conn) error) (err error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("write connection: %w", err)
+		return fmt.Errorf("transaction connection: %w", err)
 	}
 	defer conn.Close() //nolint:errcheck // returning the conn to the pool
 
-	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return fmt.Errorf("begin immediate: %w", err)
+	if _, err = conn.ExecContext(ctx, begin); err != nil {
+		return fmt.Errorf("%s: %w", strings.ToLower(begin), err)
 	}
 	defer func() {
 		if err != nil {

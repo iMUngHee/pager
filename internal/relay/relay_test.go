@@ -2,6 +2,8 @@ package relay
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -400,6 +402,7 @@ func TestRelayInDecisionTable(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			a, b := pair(t)
 			session(t, b, "s-kipa", "kipa")
 			first := encode(t, record(a, b, L, 1, 1, "kipa"))
@@ -450,6 +453,29 @@ func TestRelayInDecisionTable(t *testing.T) {
 				t.Errorf("probe = %s, want duplicate", rs[1].Status)
 			}
 		})
+	}
+}
+
+// TestRelayOutNeedsNoWriteLock: relay out only reads, and a transport runs it
+// whenever it likes, so it must not queue behind whichever session is writing.
+func TestRelayOutNeedsNoWriteLock(t *testing.T) {
+	a, _ := pair(t)
+	session(t, a, "s-sape", "sape")
+	sendRemote(t, a, "s-sape", "kipa", "waiting to leave")
+
+	if err := a.st.WriteTx(t.Context(), func(ctx context.Context, _ *sql.Conn) error {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		var buf bytes.Buffer
+		if err := Out(ctx, a.st, "vm", DefaultLimit, &buf); err != nil {
+			return fmt.Errorf("relay out while another connection writes: %w", err)
+		}
+		if !strings.Contains(buf.String(), "waiting to leave") {
+			t.Errorf("relay out = %q, want the pending message", buf.String())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
