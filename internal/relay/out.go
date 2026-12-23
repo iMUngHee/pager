@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"strings"
@@ -40,7 +41,9 @@ func Out(ctx context.Context, st *store.Store, peer string, limit int, w io.Writ
 		}
 
 		rows, err := c.QueryContext(ctx, `
-			SELECT id, alias, COALESCE(sender_session, ''), sender_label, body, hop, created_at, dst_link, dst_seq,task,event_kind,activity,progress,COALESCE(event_id,'')
+			SELECT id, alias, COALESCE(sender_session, ''), sender_label, body, hop, created_at, dst_link, dst_seq,
+			       task, event_kind, activity, progress, COALESCE(event_id,''),
+			       approval_wanted, COALESCE(reply_store,''), COALESCE(reply_id,0), COALESCE(decision,''), COALESCE(signed_at,0), signature
 			  FROM messages
 			 WHERE dst_peer = ? AND relayed_at IS NULL
 			 ORDER BY dst_seq
@@ -57,12 +60,20 @@ func Out(ctx context.Context, st *store.Store, peer string, limit int, w io.Writ
 			var r row
 			var alias string
 			var created int64
+			var question Ident
+			var signature []byte
 			if err := rows.Scan(&r.rec.Origin.ID, &alias, &r.sender, &r.rec.Label, &r.rec.Body,
-				&r.rec.Hop, &created, &r.rec.Link.ID, &r.rec.Link.Seq, &r.rec.Task, &r.rec.Metadata.Kind, &r.rec.Activity, &r.rec.Progress, &r.rec.EventID); err != nil {
+				&r.rec.Hop, &created, &r.rec.Link.ID, &r.rec.Link.Seq, &r.rec.Task, &r.rec.Metadata.Kind, &r.rec.Activity, &r.rec.Progress, &r.rec.EventID,
+				&r.rec.AskApproval, &question.Store, &question.ID, &r.rec.Decision, &r.rec.SignedAt, &signature); err != nil {
 				rows.Close()
 				return fmt.Errorf("read outbound mail: %w", err)
 			}
-			r.rec.V, r.rec.Kind = r.rec.Metadata.RelayVersion(r.rec.Hop, false), kindMsg
+			if question.Store != "" {
+				r.rec.InReplyTo = &question
+			}
+			r.rec.Signature = base64.StdEncoding.EncodeToString(signature)
+			r.rec.MaxV = Version
+			r.rec.V, r.rec.Kind = r.rec.Metadata.RelayVersion(r.rec.Hop, r.rec.Decision != ""), kindMsg
 			if r.rec.Metadata.Kind == "update" {
 				r.rec.Metadata.Kind = ""
 			}

@@ -31,7 +31,7 @@ import (
 // Version is the highest protocol version this binary reads. Writers use the
 // lowest version that expresses the record. A field that changes what a receiver must do is a new version, even
 // when it is only added; purely descriptive additions are not.
-const Version = 2
+const Version = 3
 
 // Kinds of line. "roster" is reserved for a later version.
 const (
@@ -93,9 +93,24 @@ type Record struct {
 	Hop      int     `json:"hop"`
 	SentAt   string  `json:"sent_at"`
 	Body     string  `json:"body"`
+	MaxV     int     `json:"max_v,omitempty"`
+
+	AskApproval bool   `json:"ask_approval,omitempty"`
+	InReplyTo   *Ident `json:"in_reply_to,omitempty"`
+	Decision    string `json:"decision,omitempty"`
+	SignedAt    int64  `json:"signed_at,omitempty"`
+	Signature   string `json:"signature,omitempty"`
+	badApproval bool
+
 	// Via is reserved for forwarding. A version 1 receiver rejects a record
 	// that carries it rather than importing mail it cannot route correctly.
 	Via json.RawMessage `json:"via,omitempty"`
+}
+
+// Approval reports the outcome at arrival. Only the asking store can verify it.
+type Approval struct {
+	Value  deliver.State `json:"value"`
+	Reason string        `json:"reason,omitempty"`
 }
 
 // Result is a receiving store's answer to one record.
@@ -109,6 +124,9 @@ type Result struct {
 	Status       string `json:"status"`
 	Reason       string `json:"reason,omitempty"`
 	RetryAfterMS int64  `json:"retry_after_ms,omitempty"`
+
+	ApprovalWanted bool      `json:"approval_wanted,omitempty"`
+	Approval       *Approval `json:"approval,omitempty"`
 }
 
 // ExitError carries the process exit status a relay command ends with.

@@ -106,24 +106,53 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 				ignored++
 				continue
 			}
-			res, err := c.ExecContext(ctx, `
-				UPDATE messages SET relayed_at = ?, relay_result = ?
-				 WHERE id = ? AND dst_peer = ? AND dst_link = ? AND dst_seq = ? AND relayed_at IS NULL`,
-				now, final, r.OriginID, name, r.Link.ID, r.Link.Seq)
-			if err != nil {
-				return fmt.Errorf("apply result: %w", err)
+			var value deliver.State
+			var note string
+			if r.Approval != nil && r.Status != StatusRejected {
+				switch r.Approval.Value {
+				case deliver.Approved, deliver.Declined, deliver.Late, deliver.Invalid, deliver.NotYours, deliver.Repeated, deliver.Unsigned:
+					value = r.Approval.Value
+				case deliver.Unchecked:
+					value, note = deliver.Unchecked, cleanReason(r.Approval.Reason)
+				default:
+					value, note = deliver.Unchecked, "unknown approval result"
+				}
 			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return fmt.Errorf("apply result: %w", err)
-			}
-			if n == 0 {
+
+			// Keep relay_result in the vocabulary peers.Observed counts. The
+			// verdict is the receiver's report, not proof of approval here.
+			var wanted, signed bool
+			err := c.QueryRowContext(ctx, `
+				UPDATE messages SET relayed_at = ?, relay_result = ?,
+				       approval = CASE WHEN reply_store IS NOT NULL THEN NULLIF(?, '') END,
+				       approval_note = CASE WHEN reply_store IS NOT NULL THEN NULLIF(?, '') END
+				 WHERE id = ? AND dst_peer = ? AND dst_link = ? AND dst_seq = ? AND relayed_at IS NULL
+				 RETURNING approval_wanted, decision IS NOT NULL, COALESCE(approval, '')`,
+				now, final, value, note, r.OriginID, name, r.Link.ID, r.Link.Seq).Scan(&wanted, &signed, &value)
+			if errors.Is(err, sql.ErrNoRows) {
 				ignored++
 				continue
 			}
+			if err != nil {
+				return fmt.Errorf("apply result: %w", err)
+			}
 			acked++
-			if r.Status == StatusRejected {
-				to, err := bounce(ctx, c, now, r.OriginID, fmt.Sprintf("was not delivered: %s", cleanReason(r.Reason)))
+			var what string
+			switch {
+			case r.Status == StatusRejected:
+				what = "was not delivered: " + cleanReason(r.Reason)
+			case wanted && !r.ApprovalWanted:
+				what = "arrived as ordinary mail. Upgrade pager on " + name + " and ask for approval again"
+			case signed && value == "":
+				what = "arrived without an approval result"
+			case value != "" && value != deliver.Approved && value != deliver.Declined:
+				what = "did not count as a decision: " + string(value)
+				if note != "" {
+					what += " (" + note + ")"
+				}
+			}
+			if what != "" {
+				to, err := bounce(ctx, c, now, r.OriginID, what)
 				if err != nil {
 					return err
 				}

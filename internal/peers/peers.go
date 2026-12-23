@@ -99,6 +99,15 @@ func Lookup(ctx context.Context, q store.Querier, name string) (Peer, error) {
 	return p, nil
 }
 
+// LearnVersion records the sender's latest report, including a downgrade.
+// The caller checked the pairing in this transaction before accepting the record.
+func LearnVersion(ctx context.Context, c *sql.Conn, name string, maxV int) error {
+	if _, err := c.ExecContext(ctx, "UPDATE peers SET max_v = ?1 WHERE name = ?2 AND max_v != ?1", maxV, name); err != nil {
+		return fmt.Errorf("record version from peer %q: %w", name, err)
+	}
+	return nil
+}
+
 // RememberVersion accepts even a refusal: a peer that cannot read the record
 // can still tell us its limit. Replays after completion or rebind teach nothing.
 func RememberVersion(ctx context.Context, c *sql.Conn, name, link string, seq, id int64, maxV int) error {

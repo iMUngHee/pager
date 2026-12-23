@@ -161,7 +161,7 @@ func out(t *testing.T, n node) []byte {
 func in(t *testing.T, n node, peer string, stream []byte) ([]Result, int) {
 	t.Helper()
 	var res bytes.Buffer
-	err := In(t.Context(), n.st, peer, bytes.NewReader(stream), &res, io.Discard)
+	err := In(t.Context(), n.st, peer, bytes.NewReader(stream), &res, io.Discard, nil)
 	return parseResults(t, res.Bytes()), exitCode(t, err)
 }
 
@@ -771,7 +771,7 @@ func TestConcurrentRelayInImportsOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			var buf bytes.Buffer
-			if err := In(t.Context(), b.st, "mac", bytes.NewReader(stream), &buf, io.Discard); err != nil {
+			if err := In(t.Context(), b.st, "mac", bytes.NewReader(stream), &buf, io.Discard, nil); err != nil {
 				t.Errorf("run %d: %v", i, err)
 			}
 			results[i] = parseResults(t, buf.Bytes())
@@ -1214,7 +1214,7 @@ func TestRelayInWakesWhomItDelivered(t *testing.T) {
 	sendRemote(t, a, "s-sape", "kipa", "two")
 
 	var diag bytes.Buffer
-	if err := In(t.Context(), b.st, "mac", bytes.NewReader(out(t, a)), io.Discard, &diag); err != nil {
+	if err := In(t.Context(), b.st, "mac", bytes.NewReader(out(t, a)), io.Discard, &diag, nil); err != nil {
 		t.Fatalf("relay in: %v", err)
 	}
 	if n := strings.Count(diag.String(), "kipa was not poked"); n != 1 {
@@ -1422,7 +1422,7 @@ func TestRelayInDoesNotPokeAPerson(t *testing.T) {
 	sendRemote(t, a, "s-sape", "me", "one")
 
 	var diag bytes.Buffer
-	if err := In(t.Context(), b.st, "mac", bytes.NewReader(out(t, a)), io.Discard, &diag); err != nil {
+	if err := In(t.Context(), b.st, "mac", bytes.NewReader(out(t, a)), io.Discard, &diag, nil); err != nil {
 		t.Fatalf("relay in: %v", err)
 	}
 	if n := count(t, b, "SELECT count(*) FROM messages WHERE alias = 'me'"); n != 1 {

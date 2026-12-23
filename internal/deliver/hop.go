@@ -159,7 +159,9 @@ func Send(ctx context.Context, st *store.Store, req SendRequest) (Sent, error) {
 			err := c.QueryRowContext(ctx, `SELECT id,hop,origin,wake_note,body,event_kind,progress,activity,
               delivered_at IS NOT NULL OR listed_at IS NOT NULL,
               approval_wanted, COALESCE(reply_store,''), COALESCE(reply_id,0), COALESCE(decision,''),
-              COALESCE(signed_at,0), signature, COALESCE(approval,''), COALESCE(approval_note,'') FROM messages
+              COALESCE(signed_at,0), signature,
+              COALESCE(CASE WHEN dst_peer IS NULL THEN approval END,''),
+              COALESCE(CASE WHEN dst_peer IS NULL THEN approval_note END,'') FROM messages
               WHERE automation=? AND COALESCE(sender_session,'')=? AND alias=? AND task=? AND event_id=? AND src_peer IS NULL`, req.Automation, req.Sender, req.Alias, req.Task, req.EventID).Scan(&out.ID, &out.Hop, &out.Origin, &out.PauseReason, &body, &kind, &progress, &activity, &out.AlreadyRead,
 				&wanted, &reply.Store, &reply.ID, &reply.Decision, &reply.SignedAt, &reply.Signature, &out.Verdict.State, &out.Verdict.Reason)
 			if err == nil {

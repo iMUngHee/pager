@@ -210,3 +210,22 @@ func TestNextSeqNeedsConfirmationForV3(t *testing.T) {
 		t.Fatalf("after rotation: max_v=%d, err=%v", maxV, err)
 	}
 }
+
+func TestLearnVersionRollsBackWithImport(t *testing.T) {
+	st, _ := storetest.Open(t)
+	mustAdd(t, st, "vm")
+	cancel := errors.New("cancel import")
+	err := st.WriteTx(t.Context(), func(ctx context.Context, c *sql.Conn) error {
+		if err := LearnVersion(ctx, c, "vm", 3); err != nil {
+			return err
+		}
+		return cancel
+	})
+	if !errors.Is(err, cancel) {
+		t.Fatal(err)
+	}
+	var version int
+	if err := st.DB().QueryRow("SELECT max_v FROM peers WHERE name='vm'").Scan(&version); err != nil || version != 0 {
+		t.Fatalf("version = %d, err = %v", version, err)
+	}
+}

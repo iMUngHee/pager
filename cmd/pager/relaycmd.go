@@ -215,7 +215,7 @@ func relayCmd(args []string) error {
 	case "out":
 		return relay.Out(ctx, st, *peer, *limit, os.Stdout)
 	case "in":
-		return relay.In(ctx, st, *peer, os.Stdin, os.Stdout, os.Stderr)
+		return relay.In(ctx, st, *peer, os.Stdin, os.Stdout, os.Stderr, approvalKeys)
 	case "ack":
 		return relay.Ack(ctx, st, *peer, os.Stdin, os.Stderr)
 	case "wait":

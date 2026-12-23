@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/iMUngHee/pager/internal/approval"
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/peers"
@@ -28,7 +29,8 @@ const maxTool = 16
 // what it already took. Results are written after each commit, never under
 // the write lock; the recipients are poked once, after the last commit,
 // whichever way the run ends.
-func In(ctx context.Context, st *store.Store, peer string, in io.Reader, out, diag io.Writer) error {
+func In(ctx context.Context, st *store.Store, peer string, in io.Reader, out, diag io.Writer, source approval.Source) error {
+	keys := approval.Once(source)
 	name, err := peers.NormalizeName(peer)
 	if err != nil {
 		return &ExitError{Code: 2, Err: err}
@@ -74,10 +76,27 @@ func In(ctx context.Context, st *store.Store, peer string, in io.Reader, out, di
 
 		var rec Record
 		if err := json.Unmarshal(line, &rec); err != nil {
-			return refuse(out, Result{Store: own}, "malformed: "+err.Error())
+			// Bad reply fields reject one position. Only trust the rest of
+			// the record if it decodes independently of those fields.
+			var bare struct {
+				Record
+				InReplyTo   json.RawMessage `json:"in_reply_to"`
+				Decision    json.RawMessage `json:"decision"`
+				SignedAt    json.RawMessage `json:"signed_at"`
+				Signature   json.RawMessage `json:"signature"`
+				AskApproval json.RawMessage `json:"ask_approval"`
+			}
+			if json.Unmarshal(line, &bare) != nil {
+				return refuse(out, Result{Store: own}, "malformed: "+err.Error())
+			}
+			rec = bare.Record
+			rec.badApproval = true
 		}
 
-		res, to, stop, err := importOne(ctx, st, name, rec)
+		if rec.Decision != "" {
+			_, _ = keys() // Cache the result, including any error, before taking the write lock.
+		}
+		res, to, stop, err := importOne(ctx, st, name, rec, keys)
 		if err != nil {
 			return err
 		}
@@ -109,7 +128,7 @@ func refuse(out io.Writer, res Result, reason string) error {
 // importOne decides one record inside one write transaction, following the
 // placement table and then the per-position table in the order written there:
 // an earlier row always wins over a later one.
-func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (Result, recipient, bool, error) {
+func importOne(ctx context.Context, st *store.Store, peer string, rec Record, keys approval.Source) (Result, recipient, bool, error) {
 	var res Result
 	var to recipient
 	var stop bool
@@ -170,12 +189,16 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 		}
 
 		originOK := rec.Origin.Store == rec.Link.Store && rec.Origin.ID > 0
-		exists := func() (bool, error) {
-			var n int
-			err := c.QueryRowContext(ctx,
-				"SELECT count(*) FROM messages WHERE src_store = ? AND src_id = ?",
-				rec.Origin.Store, rec.Origin.ID).Scan(&n)
-			return n > 0, err
+		loadPrevious := func() (bool, error) {
+			var v deliver.Verdict
+			err := c.QueryRowContext(ctx, `
+				SELECT approval_wanted, COALESCE(approval,''), COALESCE(approval_note,'')
+				  FROM messages WHERE src_store = ? AND src_id = ?`, rec.Origin.Store, rec.Origin.ID).Scan(&res.ApprovalWanted, &v.State, &v.Reason)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			res.setApproval(v)
+			return err == nil, err
 		}
 		advance := func() error {
 			_, err := c.ExecContext(ctx, `
@@ -193,7 +216,7 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 			if !originOK {
 				return answer(StatusRejected, "previously rejected")
 			}
-			found, err := exists()
+			found, err := loadPrevious()
 			if err != nil {
 				return fmt.Errorf("look up origin: %w", err)
 			}
@@ -224,7 +247,7 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 		case !utf8.ValidString(rec.Body) || len(rec.Body) > deliver.MaxRelayBody:
 			return reject("body too large")
 		}
-		found, err := exists()
+		found, err := loadPrevious()
 		if err != nil {
 			return fmt.Errorf("look up origin: %w", err)
 		}
@@ -266,15 +289,31 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 		if metaErr != nil {
 			return reject(metaErr.Error())
 		}
-		if rec.V < meta.RelayVersion(rec.Hop, false) {
+		reply, err := rec.reply()
+		if err != nil {
+			return reject(cleanReason(err.Error()))
+		}
+		if rec.V < meta.RelayVersion(rec.Hop, reply.Signed()) {
+			if reply.Signed() {
+				return reject("signed answers require protocol v3")
+			}
 			return reject("extended event metadata or hop depth requires protocol v2")
 		}
 		label := display.Label(rec.Label)
-		if _, err := deliver.Import(ctx, c, now, deliver.Imported{
+		verdict, err := deliver.Import(ctx, c, now, deliver.Imported{
+			ApprovalWanted: rec.AskApproval, Reply: reply, Keys: keys,
 			Metadata: meta, Alias: target, Recipient: holder, Label: label, Body: rec.Body, Hop: rec.Hop,
 			Peer: peer, OriginStore: rec.Origin.Store, OriginID: rec.Origin.ID, From: normalizeFrom(rec.From),
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		res.ApprovalWanted = rec.AskApproval
+		res.setApproval(verdict)
+		if rec.MaxV >= rec.V {
+			if err := peers.LearnVersion(ctx, c, peer, rec.MaxV); err != nil {
+				return err
+			}
 		}
 		if err := advance(); err != nil {
 			return err
@@ -324,4 +363,41 @@ func normalizeTool(tool string) string {
 		}
 	}
 	return tool
+}
+
+func (res *Result) setApproval(v deliver.Verdict) {
+	if v.State != "" {
+		res.Approval = &Approval{Value: v.State, Reason: v.Reason}
+	}
+}
+
+func (rec Record) reply() (deliver.Reply, error) {
+	var r deliver.Reply
+	if rec.badApproval {
+		return r, errors.New("malformed approval fields")
+	}
+	if rec.AskApproval {
+		if err := approval.CheckText(rec.Body); err != nil {
+			return r, err
+		}
+	}
+	if rec.InReplyTo != nil {
+		r.Store, r.ID = rec.InReplyTo.Store, rec.InReplyTo.ID
+		if !peers.ValidStoreID(r.Store) || r.ID < 1 {
+			return r, errors.New("invalid in_reply_to")
+		}
+	}
+	if rec.Decision != "" || rec.SignedAt != 0 || rec.Signature != "" {
+		var err error
+		r.Decision, err = approval.ParseDecision(rec.Decision)
+		if err != nil {
+			return r, err
+		}
+		r.SignedAt = rec.SignedAt
+		r.Signature, err = approval.ParseSignature(rec.Signature)
+		if err != nil {
+			return r, err
+		}
+	}
+	return r, r.Check(rec.Body)
 }
