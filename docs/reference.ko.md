@@ -14,7 +14,7 @@
 ```
 상대가 살아 있고 호스트에 들어갈 구멍이 있으면
     send 가 그 자리에서 두드린다 → 상대가 곧바로 턴을 돌고, 그 턴의 훅이 배달한다
-    관측: claude UDS 0.8초, codex queue 1~8초
+    관측: claude UDS 0.8초, codex 는 daemon 경유 0.02초, daemon 이 없으면 최대 10초
 
 그렇지 않으면 (상대가 없거나, 게이트가 꺼져 있거나, 두드리기가 실패하면)
     지금까지와 같다 → 상대가 다음에 활동할 때 훅이 배달한다
@@ -551,6 +551,11 @@ ssh vm pager relay wait --peer laptop    # ready 또는 timeout을 출력한다
 **Codex CLI가 PATH에 있고 네이티브 app-server 큐 메서드를 지원해야 한다.** thread에 저장된
 rollout이 있어야 하므로 **턴을 한 번도 돌리지 않은 세션은 두드릴 수 없다.**
 `CODEX_HOME`은 rollout 탐색과 큐 상태에 함께 적용된다.
+
+이미 실행 중인 Codex daemon이 있으면 로컬 제어 소켓으로 먼저 요청한다. pager가 daemon을 새로
+띄우지는 않는다. daemon이 불러 둔 유휴 thread는 곧바로 턴을 시작한다. 250ms 안에 답하는 daemon이
+없으면 `codex app-server`를 실행해 큐를 바꾼다. 이때 이미 열려 있는 Codex는 다음에 큐를 확인할 때
+알림을 발견하므로 최대 10초쯤 늦어진다.
 
 Pager는 프로세스 간 SQLite 잠금으로 동시 전송을 직렬화해 thread마다 대기 알림을 최대 하나만
 유지한다. 기존 중복 알림은 네이티브 큐 조회·삭제·추가 API로 합치며 Codex 큐 DB를 직접 수정하지

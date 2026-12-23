@@ -17,7 +17,7 @@ there are two ways that happens.
 ```
 if the recipient is alive and its host exposes a way in
     send knocks on the spot → it takes a turn shortly, and that turn's hook delivers
-    measured: claude UDS 0.8s, codex queue 1-8s
+    measured: claude UDS 0.8s, codex 0.02s through its daemon, up to 10s without
 
 otherwise (nobody there, the gate is off, or the knock failed)
     the original behaviour → its next activity runs a hook, and that hook delivers
@@ -645,6 +645,12 @@ in a release — and if it does, only knocking stops, silently.
 **Codex needs its CLI on PATH and the native app-server queue methods.** A thread
 must have a persisted rollout, so **a session that has never run a turn cannot
 be knocked.** `CODEX_HOME` selects both rollout discovery and queue state.
+
+Pager asks the Codex daemon first, over its local control socket, when one is
+already running; it never starts one. An idle thread that daemon has loaded takes
+its turn at once. Without a daemon that answers within 250 ms, pager runs
+`codex app-server` for the edit, and a Codex that is already open notices the
+notification only when it next checks its queue, up to about 10 seconds later.
 
 Pager keeps at most one pending notification per thread, serializing concurrent
 senders with a pager-owned SQLite lock. It merges old duplicate notifications

@@ -97,6 +97,7 @@ pager listens on or connects to a network address; the sockets are local.
 | Delivery lease | `deliver.Claim` | `ConfirmDelivery` with its token, or expiry, after which the mail is offered again |
 | Prune gate | `Store.PruneOpportunistic`, `PruneNow` | Its token, or a 10-minute lease |
 | Codex queue lock | `codex.withQueue` | The end of the conversation; a dead process releases it |
+| Codex daemon connection | `codex.dialDaemon` | Its caller, on return; the daemon itself is never started or stopped |
 | `codex app-server` child | `codex.withAppServer` | Killed and waited for before the call returns |
 | Hook run, poke | `hookio.Deadline`, `wake.Deadline` | 5 seconds each |
 
@@ -156,6 +157,14 @@ package once something else needs it too, as with `internal/codex`.
   them from the rule each enforces.
 - **Queue edits hold their lock through the conversation.** Two pagers that both
   saw no poke would both add one (`codex.EnqueueOnce`).
+- **Queue edits go to the Codex daemon first.** The daemon runs the thread, so it
+  starts a turn at once for a poke it queued itself, and finds one that another
+  process queued only when it next looks. Measured on Linux with Codex 0.180.0
+  and an idle loaded thread, three sends each: about 9.7 s from send to model
+  request through a `codex app-server` child, about 18 ms through the daemon. The
+  child remains for when no daemon lists the queue within 250 ms. After the first
+  change has begun nothing is sent again elsewhere, because a change whose answer
+  was lost may have been made (`codex.onDaemon`).
 
 ## Debt
 
@@ -167,11 +176,4 @@ package once something else needs it too, as with `internal/codex`.
 
 ## Open decisions
 
-**Queue edits through the Codex daemon.** Each edit starts `codex app-server`.
-Measured with Codex 0.180.0 on Linux, five fresh connections each, the median to
-finish `initialize` and `thread/queue/list` was 29.36 ms over stdio against
-0.35 ms over the managed daemon's socket. Adding and deleting over the socket
-have not been tried. Proposal: verify those two, then prefer the socket and fall
-back to stdio when it cannot be reached; keep the recheck under the lock, and
-never resend after a write whose answer was lost. `codex.transport` already
-separates the conversation from what carries it.
+None at the moment.

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -43,8 +44,16 @@ func codexFixtureHome(t *testing.T) string {
 	return home
 }
 
-// Fixtures isolate the runtime endpoint from the user's daemon.
+// serveCodexPresence stands in for the daemon and refuses any call that could
+// change something.
 func serveCodexPresence(t *testing.T, respond func(codexTestRequest) any, homes ...string) string {
+	t.Helper()
+	return serveDaemon(t, []string{"thread/loaded/list", "thread/read"}, respond, homes...)
+}
+
+// serveDaemon isolates the runtime endpoint from the user's daemon. respond
+// gives the result, a []byte to send as it is, or nil for no answer.
+func serveDaemon(t *testing.T, methods []string, respond func(codexTestRequest) any, homes ...string) string {
 	t.Helper()
 	var home string
 	if len(homes) > 0 {
@@ -92,11 +101,12 @@ func serveCodexPresence(t *testing.T, respond func(codexTestRequest) any, homes 
 				continue
 			case "initialize":
 				response = map[string]string{"userAgent": "fixture"}
-			case "thread/loaded/list", "thread/read":
-				response = respond(request)
 			default:
-				t.Errorf("unexpected method %q: only read-only presence calls are allowed", request.Method)
-				return
+				if !slices.Contains(methods, request.Method) {
+					t.Errorf("unexpected method %q: only %v are allowed", request.Method, methods)
+					return
+				}
+				response = respond(request)
 			}
 			if response == nil {
 				continue

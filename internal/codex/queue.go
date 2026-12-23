@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"time"
 
 	_ "modernc.org/sqlite" // the driver behind the queue lock
 )
@@ -23,15 +24,11 @@ import (
 // itself is changed only through Codex's own methods. A Codex that cannot list
 // its queue gets nothing added, because the add would be unconditional.
 func EnqueueOnce(ctx context.Context, thread, text string, ours func(string) bool) (added bool, err error) {
-	err = withQueue(ctx, nil, func(c *client) error {
-		waiting, err := c.queued(ctx, thread, ours)
-		if err != nil {
-			return err
-		}
+	err = withQueue(ctx, thread, ours, nil, func(ctx context.Context, c *client, waiting []string) error {
 		if len(waiting) > 0 {
 			return c.dequeue(ctx, thread, waiting[1:])
 		}
-		_, err = c.call(ctx, "thread/queue/add", map[string]any{
+		_, err := c.call(ctx, "thread/queue/add", map[string]any{
 			"threadId":            thread,
 			"clientUserMessageId": "pager-" + rand.Text(),
 			"input":               []map[string]string{{"type": "text", "text": text}},
@@ -48,22 +45,22 @@ func EnqueueOnce(ctx context.Context, thread, text string, ours func(string) boo
 // submissions are still needed nothing is removed, so a sender that queued one
 // for newer mail does not lose it to a reader finishing with older mail.
 func RemoveQueued(ctx context.Context, thread string, ours func(string) bool, wanted func(context.Context) (bool, error)) error {
-	return withQueue(ctx, wanted, func(c *client) error {
-		waiting, err := c.queued(ctx, thread, ours)
-		if err != nil {
-			return err
-		}
+	return withQueue(ctx, thread, ours, wanted, func(ctx context.Context, c *client, waiting []string) error {
 		return c.dequeue(ctx, thread, waiting)
 	})
 }
 
-// withQueue runs fn on a new app-server conversation while holding the lock
-// that serialises pager's queue changes. When skip is given and answers true
-// under the lock, fn does not run and no process is started.
+// change edits a thread's queue on c, given the submissions of ours waiting in
+// it. ctx is the conversation's own.
+type change func(ctx context.Context, c *client, waiting []string) error
+
+// withQueue lists what ours recognises in thread's queue and runs fn on the
+// same conversation, holding the lock that serialises pager's queue changes.
+// When skip is given and answers true under the lock, no conversation begins.
 //
 // The lock is a write transaction on an otherwise empty SQLite file: it works
 // the same on every platform and a process that dies releases it.
-func withQueue(ctx context.Context, skip func(context.Context) (bool, error), fn func(*client) error) error {
+func withQueue(ctx context.Context, thread string, ours func(string) bool, skip func(context.Context) (bool, error), fn change) error {
 	home, err := Home()
 	if err != nil {
 		return err
@@ -92,7 +89,43 @@ func withQueue(ctx context.Context, skip func(context.Context) (bool, error), fn
 			return err
 		}
 	}
-	return withAppServer(ctx, fn)
+	if done, err := onDaemon(ctx, thread, ours, fn); done {
+		return err
+	}
+	return withAppServer(ctx, func(c *client) error {
+		waiting, err := c.queued(ctx, thread, ours)
+		if err != nil {
+			return err
+		}
+		return fn(ctx, c, waiting)
+	})
+}
+
+// onDaemon runs fn on the managed daemon, and reports false when the daemon was
+// not there, not able or not quick enough to list the queue. Nothing has been
+// changed at that point, so a child process can be asked instead. Once fn has
+// begun its outcome stands: a change whose answer was lost may have been made.
+//
+// The daemon comes first because it is what runs the thread. It starts a turn
+// for a submission it queued itself at once, and finds one that another process
+// queued only when it next looks, seconds later.
+func onDaemon(ctx context.Context, thread string, ours func(string) bool, fn change) (done bool, err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// A deadline would cut fn short as well, so the limit is lifted before it.
+	limit := time.AfterFunc(observeTimeout, cancel)
+	defer limit.Stop()
+
+	c, hangUp, err := dialDaemon(ctx)
+	if err != nil {
+		return false, nil
+	}
+	defer hangUp()
+	waiting, err := c.queued(ctx, thread, ours)
+	if err != nil || !limit.Stop() {
+		return false, nil
+	}
+	return true, fn(ctx, c, waiting)
 }
 
 // withAppServer runs fn against a `codex app-server` child and ends the child

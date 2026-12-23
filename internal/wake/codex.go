@@ -19,8 +19,9 @@ import (
 // never used has nothing to queue against, and the command fails with "no
 // rollout found for thread id".
 const (
-	// codexQueueTimeout bounds the subprocess. It is well inside the wake
-	// deadline so a wedged codex cannot eat the whole budget.
+	// codexQueueTimeout bounds one queue edit, whether the daemon or a child
+	// process makes it. It is well inside the wake deadline so a wedged codex
+	// cannot eat the whole budget.
 	codexQueueTimeout = 2 * time.Second
 
 	codexRolloutPrefix = "rollout-"
