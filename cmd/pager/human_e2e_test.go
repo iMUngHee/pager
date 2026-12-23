@@ -95,6 +95,11 @@ func TestPersonReadsAndAnswers(t *testing.T) {
 	if rows := fromJSON[[]listedRow](t, mustRun(t, "ls", "--json", "--session", "p")); rows[0].State != "seen" {
 		t.Errorf("state after read = %q, want seen", rows[0].State)
 	}
+	mustRun(t, "read", "--undo", fmt.Sprint(m.ID), "--session", "p")
+	if rows := fromJSON[[]listedRow](t, mustRun(t, "ls", "--json", "--waiting", "--session", "p")); len(rows) != 1 || rows[0].State != "waiting" {
+		t.Errorf("waiting after undo = %+v, want the message again", rows)
+	}
+	mustRun(t, "read", fmt.Sprint(m.ID), "--session", "p")
 
 	answer := []string{"send", *m.ReplyTo, "그렇게 하세요", "--session", "p", "--human", "--json",
 		"--expect-session", *m.ReplySession, "--event", "answer-1"}

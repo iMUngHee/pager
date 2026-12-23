@@ -280,6 +280,58 @@ func TestPruneSkipsUndelivered(t *testing.T) {
 	}
 }
 
+// TestPruneDeletesWhatAPersonHasRead: no hook ever delivers a person's mail, so
+// there reading is what finishes it, and retention counts from the reading. An
+// agent's polled mail is still owed to its next hook.
+func TestPruneDeletesWhatAPersonHasRead(t *testing.T) {
+	const day = 24 * time.Hour
+	for _, tc := range []struct {
+		name        string
+		inbox       string
+		sent, read  time.Duration // how long ago; read 0 is unread
+		wantDeleted bool
+	}{
+		{"read long ago", "me", 40 * day, 31 * day, true},
+		{"old, but read lately", "me", 40 * day, 29 * day, false},
+		{"never read", "me", 400 * day, 0, false},
+		{"polled by an agent", "agent", 40 * day, 31 * day, false},
+		{"in a name nobody holds", "nobody", 40 * day, 31 * day, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newStore(t)
+			for session, tool := range map[string]string{"P": ToolHuman, "A": "claude"} {
+				if err := s.RecordSession(t.Context(), SessionRecord{ID: session, Tool: tool, Root: "/w"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.db.ExecContext(t.Context(), `
+				INSERT INTO aliases(alias, session_id, tool, root, updated_at)
+				VALUES ('me', 'P', 'human', '/w', 0), ('agent', 'A', 'claude', '/w', 0)`); err != nil {
+				t.Fatal(err)
+			}
+			var readAt any
+			if tc.read > 0 {
+				readAt = s.Now() - tc.read.Milliseconds()
+			}
+			if _, err := s.db.ExecContext(t.Context(), `
+				INSERT INTO messages(alias, body, hop, origin, created_at, listed_at)
+				VALUES (?, 'b', 0, 'human', ?, ?)`, tc.inbox, s.Now()-tc.sent.Milliseconds(), readAt); err != nil {
+				t.Fatal(err)
+			}
+			want := int64(0)
+			if tc.wantDeleted {
+				want = 1
+			}
+			for _, dryRun := range []bool{true, false} {
+				res, err := s.PruneNow(t.Context(), DefaultRetention, dryRun)
+				if err != nil || res.Deleted != want {
+					t.Errorf("PruneNow(dryRun %v) = %d, %v; want %d", dryRun, res.Deleted, err, want)
+				}
+			}
+		})
+	}
+}
+
 // TestPruneSkipsReferenced covers the foreign-key hazard: rows still named by
 // sessions.last_inbound_id or messages.cause_id must be left alone. Deleting
 // them would fail the statement outright with foreign_keys=ON, leaving prune

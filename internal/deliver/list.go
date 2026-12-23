@@ -191,7 +191,7 @@ func List(ctx context.Context, st *store.Store, session string, f Filter, lim Li
 //
 // Two clauses shape what gets written. listed_at IS NULL keeps the first
 // sighting rather than the latest: the meaningful fact is when a message first
-// came into view, and keeping it makes the column monotone. delivered_at IS NULL
+// came into view, and only MarkUnread takes it back. delivered_at IS NULL
 // gives the column one crisp meaning — listed_at is set exactly when its
 // recipient looked at a row that was still undelivered — and a row already delivered when
 // it was listed has no reader for the fact, since both narrowing filters exclude
@@ -237,38 +237,58 @@ func MarkListed(ctx context.Context, st *store.Store, ids []int64) (int64, error
 type NotYoursError struct{ IDs []int64 }
 
 func (e *NotYoursError) Error() string {
-	ids := make([]string, len(e.IDs))
-	for i, id := range e.IDs {
-		ids[i] = fmt.Sprintf("#%d", id)
+	return "not in this session's inbox: " + idList(e.IDs) + " — nothing was marked"
+}
+
+// DeliveredError reports ids that cannot be marked as unread, because a hook
+// already put them into the session's context.
+type DeliveredError struct{ IDs []int64 }
+
+func (e *DeliveredError) Error() string {
+	return "already delivered by a hook: " + idList(e.IDs) + " — nothing was marked"
+}
+
+func idList(ids []int64) string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = fmt.Sprintf("#%d", id)
 	}
-	return "not in this session's inbox: " + strings.Join(ids, ", ") + " — nothing was marked"
+	return strings.Join(out, ", ")
+}
+
+// checkOwned refuses ids that are not in session's inboxes. The ids come from
+// outside, so it runs in the transaction that acts on them.
+func checkOwned(ctx context.Context, c *sql.Conn, session string, ids []int64) error {
+	var foreign []int64
+	for _, id := range ids {
+		var mine bool
+		if err := c.QueryRowContext(ctx, `
+			SELECT EXISTS(SELECT 1 FROM messages m JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
+			               WHERE m.id = ? AND a.session_id = ?)`, id, session).Scan(&mine); err != nil {
+			return fmt.Errorf("check message owner: %w", err)
+		}
+		if !mine {
+			foreign = append(foreign, id)
+		}
+	}
+	if len(foreign) > 0 {
+		return &NotYoursError{IDs: foreign}
+	}
+	return nil
 }
 
 // MarkRead records that session has read these messages, and reports how many
 // were not already recorded as dealt with.
 //
-// The ids come from outside, so ownership is checked in the same transaction
-// that marks: one id that is not in the session's inboxes refuses the whole
-// call. An id already read or delivered is accepted and left as it is, which
-// makes a repeated call safe.
+// One id that is not in the session's inboxes refuses the whole call. An id
+// already read or delivered is accepted and left as it is, which makes a
+// repeated call safe.
 func MarkRead(ctx context.Context, st *store.Store, session string, ids []int64) (int64, error) {
 	var marked int64
 	err := st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
 		marked = 0
-		var foreign []int64
-		for _, id := range ids {
-			var mine bool
-			if err := c.QueryRowContext(ctx, `
-				SELECT EXISTS(SELECT 1 FROM messages m JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
-				               WHERE m.id = ? AND a.session_id = ?)`, id, session).Scan(&mine); err != nil {
-				return fmt.Errorf("check message owner: %w", err)
-			}
-			if !mine {
-				foreign = append(foreign, id)
-			}
-		}
-		if len(foreign) > 0 {
-			return &NotYoursError{IDs: foreign}
+		if err := checkOwned(ctx, c, session, ids); err != nil {
+			return err
 		}
 		for _, id := range ids {
 			res, err := c.ExecContext(ctx, `
@@ -280,6 +300,46 @@ func MarkRead(ctx context.Context, st *store.Store, session string, ids []int64)
 			n, err := res.RowsAffected()
 			if err != nil {
 				return fmt.Errorf("mark read: %w", err)
+			}
+			marked += n
+		}
+		return nil
+	})
+	return marked, err
+}
+
+// MarkUnread takes back what MarkRead or a poll recorded, and reports how many
+// messages wait again. It never makes a hook repeat one: a delivered message
+// refuses the whole call, as an id from another inbox does. One that is not
+// read is left as it is, which makes a repeated call safe.
+func MarkUnread(ctx context.Context, st *store.Store, session string, ids []int64) (int64, error) {
+	var marked int64
+	err := st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
+		marked = 0
+		if err := checkOwned(ctx, c, session, ids); err != nil {
+			return err
+		}
+		var delivered []int64
+		for _, id := range ids {
+			var done bool
+			if err := c.QueryRowContext(ctx, "SELECT delivered_at IS NOT NULL FROM messages WHERE id = ?", id).Scan(&done); err != nil {
+				return fmt.Errorf("check delivery: %w", err)
+			}
+			if done {
+				delivered = append(delivered, id)
+			}
+		}
+		if len(delivered) > 0 {
+			return &DeliveredError{IDs: delivered}
+		}
+		for _, id := range ids {
+			res, err := c.ExecContext(ctx, "UPDATE messages SET listed_at = NULL WHERE id = ? AND listed_at IS NOT NULL", id)
+			if err != nil {
+				return fmt.Errorf("mark unread: %w", err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("mark unread: %w", err)
 			}
 			marked += n
 		}

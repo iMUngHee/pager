@@ -73,6 +73,57 @@ func TestMarkReadIgnoresMailWaitingToLeave(t *testing.T) {
 	}
 }
 
+// TestMarkUnreadPutsMailBack: undone mail waits again, and undoing it twice is
+// the same as once.
+func TestMarkUnreadPutsMailBack(t *testing.T) {
+	st, _ := storetest.Open(t)
+	person(t, st, "P", "me")
+	id := queue(t, st, "me", "a", "hello")
+	if _, err := MarkRead(t.Context(), st, "P", []int64{id}); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int64{1, 0} {
+		if n, err := MarkUnread(t.Context(), st, "P", []int64{id}); err != nil || n != want {
+			t.Errorf("undo %d = %d, %v; want %d", i+1, n, err, want)
+		}
+	}
+	waiting, err := List(t.Context(), st, "P", FilterWaiting, LimitsFromEnv())
+	if err != nil || len(waiting) != 1 {
+		t.Errorf("waiting = %d, %v; want the undone message", len(waiting), err)
+	}
+}
+
+// TestMarkUnreadIsAllOrNothing: mail of another inbox and mail a hook delivered
+// both refuse the call, and what else it named stays read.
+func TestMarkUnreadIsAllOrNothing(t *testing.T) {
+	st, _ := storetest.Open(t)
+	inboxSession(t, st, "A", "agent")
+	inboxSession(t, st, "B", "other")
+	read := queue(t, st, "agent", "a", "read")
+	delivered := queue(t, st, "agent", "a", "delivered")
+	theirs := queue(t, st, "other", "a", "for someone else")
+	if _, err := MarkRead(t.Context(), st, "A", []int64{read, delivered}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().ExecContext(t.Context(), "UPDATE messages SET delivered_at = 1 WHERE id = ?", delivered); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := MarkUnread(t.Context(), st, "A", []int64{read, delivered})
+	var already *DeliveredError
+	if !errors.As(err, &already) || !slices.Equal(already.IDs, []int64{delivered}) {
+		t.Errorf("err = %v, want the delivered id", err)
+	}
+	_, err = MarkUnread(t.Context(), st, "A", []int64{read, theirs})
+	var notYours *NotYoursError
+	if !errors.As(err, &notYours) || !slices.Equal(notYours.IDs, []int64{theirs}) {
+		t.Errorf("err = %v, want the id of the other inbox", err)
+	}
+	if _, ok := listedAt(t, st, read); !ok {
+		t.Error("a refused call changed the message it could have changed")
+	}
+}
+
 // TestListSaysWhereAnAnswerGoes covers each kind of sender an app can meet.
 func TestListSaysWhereAnAnswerGoes(t *testing.T) {
 	st, _ := storetest.Open(t)

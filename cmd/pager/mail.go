@@ -152,11 +152,12 @@ func list(args []string) error {
 func read(args []string) error {
 	fs := flag.NewFlagSet("read", flag.ContinueOnError)
 	session := fs.String("session", "", "session id whose inbox holds the messages")
+	undo := fs.Bool("undo", false, "mark the messages as unread again")
 	if err := fs.Parse(permute(fs, args)); err != nil {
 		return err
 	}
 	if fs.NArg() == 0 {
-		return errors.New("usage: pager read <id>... [--session <id>]")
+		return errors.New("usage: pager read <id>... [--undo] [--session <id>]")
 	}
 	ids := make([]int64, fs.NArg())
 	for i, arg := range fs.Args() {
@@ -177,6 +178,14 @@ func read(args []string) error {
 	owner, err := resolveSession(ctx, st, *session)
 	if err != nil {
 		return err
+	}
+	if *undo {
+		n, err := deliver.MarkUnread(ctx, st, owner, ids)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%d message(s) marked as unread\n", n)
+		return nil
 	}
 	n, err := deliver.MarkRead(ctx, st, owner, ids)
 	if err != nil {

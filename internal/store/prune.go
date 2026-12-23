@@ -44,14 +44,24 @@ type PruneResult struct {
 // waiting to leave has neither and is kept however old it is: deleting it would
 // lose it without anyone being told.
 //
+// No hook delivers a person's mail, so in an inbox a person holds, reading is
+// what finishes a message, and its age counts from then. An agent's listed_at
+// means only that it polled, and its next hook still owes it the message.
+//
+// ?1 is the cutoff, numbered because the query needs it twice.
+//
 // The two NOT IN clauses are not an optimisation — foreign_keys is ON, so
 // deleting a row that sessions.last_inbound_id or messages.cause_id still
 // points at would fail the whole statement and make prune permanently
 // unable to make progress. Excluding them is what lets prune stay quiet.
 const deletable = `
   SELECT id FROM messages
-   WHERE ((dst_peer IS NULL AND delivered_at IS NOT NULL) OR (dst_peer IS NOT NULL AND relayed_at IS NOT NULL))
-     AND created_at < ?
+   WHERE ((dst_peer IS NULL AND delivered_at IS NOT NULL)
+          OR (dst_peer IS NULL AND listed_at < ?1 AND alias IN (
+                SELECT a.alias FROM aliases a JOIN sessions s ON s.session_id = a.session_id
+                 WHERE s.tool = '` + ToolHuman + `'))
+          OR (dst_peer IS NOT NULL AND relayed_at IS NOT NULL))
+     AND created_at < ?1
      AND id NOT IN (SELECT last_inbound_id FROM sessions WHERE last_inbound_id IS NOT NULL)
      AND id NOT IN (SELECT cause_id FROM messages WHERE cause_id IS NOT NULL)`
 

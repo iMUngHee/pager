@@ -38,7 +38,7 @@ var commands = []command{
 	{"alias", "<name> [--session <id>]", "Point a short name at a session", alias},
 	{"claim", "<name> [--session <id>] [--allow-unknown]", "Take over an unheld or proven-gone inbox", claim},
 	{"ls", "[--waiting] [--expired] [--json] [--session <id>]", "List messages addressed to this session", list},
-	{"read", "<id>... [--session <id>]", "Mark messages in this session's inbox as read", read},
+	{"read", "<id>... [--undo] [--session <id>]", "Mark messages in this session's inbox as read, or as unread again", read},
 	{"inbox", "", "List every inbox with mail waiting in it", inbox},
 	{"who", "[--all] [--json]", "List recent or runtime-confirmed sessions; --all includes history", who},
 	{"whoami", "[--session <id>] [--json]", "Show the session this invocation resolves to", whoami},

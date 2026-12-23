@@ -182,6 +182,7 @@ pager ls --waiting                 # only what nobody has picked up — for mid-
 pager ls --expired                 # past the automatic delivery window and still untouched
 pager ls --json                    # whole messages as JSON, for an app (also: who, whoami, peer ls, send)
 pager read 12 13                   # mark messages in my inbox as read
+pager read --undo 12               # mark one as unread again
 pager inbox                        # every inbox with mail waiting (session-independent)
 pager whoami                       # my session and my name
 pager alias review-box             # choose a name (in place of the automatic one)
@@ -338,6 +339,11 @@ nothing. **These fields are a contract**; new ones may be added.
 
 `pager read <id>... --session <id>` marks messages as read. If any id is not in
 that inbox, nothing is marked. Repeating a call is safe.
+
+`pager read --undo <id>... --session <id>` marks them as unread, so
+`ls --waiting` lists them again. Mail a hook has delivered cannot be undone, and
+one such id refuses the whole call. Undoing never makes a hook deliver mail
+twice. A pager older than 0.11 refuses `--undo` and changes nothing.
 
 To answer:
 
@@ -709,6 +715,10 @@ this once every 24 hours; `pager prune` runs it directly.
 Mail addressed to another store is done once that store gives it a final
 result. Until then it is kept however old it is: deleting it would lose it with
 nobody told.
+
+No hook delivers to [a person's inbox](#a-persons-inbox), so mail there is done
+once it is read, and the 30 days count from the reading. Mail the person has not
+read, or has marked as unread again, is kept.
 
 **Nothing is deleted before it is on disk.** prune appends each row it is about
 to delete to `~/.pager/archive.jsonl` and `fsync`s **before** deleting. If the
