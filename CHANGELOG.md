@@ -18,6 +18,24 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.10.0 — 2026-12-24
+
+Programs can read pager's lists without taking a table apart.
+
+### Added
+
+- `pager who --json`, `pager whoami --json` and `pager peer ls --json`. `who --json`
+  has a `presence` field for each session, `available`, `gone` or `unknown`: a Codex
+  host serves many threads, so `HOST` alone does not say whether a session ended.
+  The reference lists every output meant for programs under "Output for programs".
+  (8e2c22c)
+
+### Upgrading
+
+The tables and lines these commands printed before are unchanged. No schema or relay
+protocol change, so an older binary can still open the store and relay with this one.
+MCP servers need no restart for this release.
+
 ## 0.9.3 — 2026-12-24
 
 An idle Codex session takes its turn as soon as mail arrives, and the Windows
