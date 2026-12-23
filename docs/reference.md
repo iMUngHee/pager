@@ -359,8 +359,12 @@ After either answer list the inbox and wait again: a timeout is also the moment
 to notice what is not new mail, such as a name that moved here with its older
 messages. **Keep stdin open** for as long as you want the answer. When it closes,
 or was closed or `/dev/null` from the start, the wait ends with no output, so it
-never outlives an app that died. Any other exit than 0 means waiting is not
-available, as in a pager older than 0.12: go on polling.
+never outlives an app that died.
+
+Only the two words are answers. No output with exit 0 means the wait was ended,
+and any other exit that waiting is not available, as in a pager older than 0.12.
+Go back to polling in both cases: an app that waits again at once would loop
+without a pause.
 
 To answer:
 

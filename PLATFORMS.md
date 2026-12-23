@@ -50,6 +50,15 @@
   an isolated `CODEX_HOME` with a stand-in model.
 - macOS and Windows: only the test suite's stand-in daemon has been used.
 
+## Waiting for new mail (0.12.0)
+
+- Linux, 2026-12-24: 20 sends, 54 ms median and 104 ms at most from the start of
+  the send to `ready`; about 10 ms of CPU for ten seconds of waiting.
+- macOS, 2026-12-24, reported by the pager-box side from a build of `767dd7a`:
+  75 ms median and 114 ms at most, about 50 ms of CPU for ten seconds, and the wait
+  gone 13 ms after its app was killed.
+- Windows: only the test suite has run it.
+
 ## Pending checks
 
 - macOS and Windows: `make hooks` followed by a push. The hook needs `sh` and
