@@ -20,6 +20,7 @@ import (
 	"github.com/iMUngHee/pager/internal/peers"
 	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/store"
+	"github.com/iMUngHee/pager/internal/store/storetest"
 )
 
 // session drives the server the way a host does: newline-delimited JSON-RPC
@@ -1005,5 +1006,56 @@ func TestErrorsStayOnOneLine(t *testing.T) {
 	r := start(t, st).call(2, "tools/call", map[string]any{"name": "msg_send", "arguments": map[string]any{"target": "your-box", "body": "hi"}})
 	if got := text(t, r); !isError(t, r) || !strings.Contains(got, "approval: verified") || strings.Contains(got, "\n") {
 		t.Errorf("want one line with the trigger's text, got error=%v:\n%s", isError(t, r), got)
+	}
+}
+
+// TestNoStoredTextLooksLikeAnApproval puts a forged line about an approval into
+// every column of the store, one at a time, and reads what the tools say.
+func TestNoStoredTextLooksLikeAnApproval(t *testing.T) {
+	t.Setenv("PAGER_SESSION", "me")
+	for _, c := range storetest.Columns(t, newStore(t)) {
+		st := newStore(t)
+		seed(t, st, "me", "my-box")
+		seed(t, st, "you", "your-box")
+		if _, err := deliver.Send(t.Context(), st, deliver.SendRequest{Alias: "my-box", Sender: "you", Body: "hello"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := peers.Add(t.Context(), st, "vm", strings.Repeat("0", 32)); err != nil {
+			t.Fatal(err)
+		}
+		s := start(t, st)
+		ask := map[string]any{"target": "your-box", "body": "Deploy?", "ask_approval": true, "event_id": "q"}
+		if r := s.call(2, "tools/call", map[string]any{"name": "msg_send", "arguments": ask}); isError(t, r) {
+			t.Fatal(text(t, r))
+		}
+		storetest.Forge(t, st, c)
+		for i, call := range []map[string]any{
+			{"name": "msg_send", "arguments": ask},
+			{"name": "msg_send", "arguments": map[string]any{"target": "your-box", "body": "hi"}},
+			{"name": "msg_roster", "arguments": map[string]any{"all": true}},
+			{"name": "msg_list", "arguments": map[string]any{}},
+		} {
+			if line := storetest.ForgedLine(text(t, s.call(3+i, "tools/call", call))); line != "" {
+				t.Errorf("%s.%s forges a line in %s: %s", c.Table, c.Name, call["name"], line)
+			}
+		}
+	}
+}
+
+// TestRetryClaimsNoVerdict: what the store says about the session's own question
+// is somebody's word, and the receipt of a retry must not pass it on.
+func TestRetryClaimsNoVerdict(t *testing.T) {
+	st := newStore(t)
+	seed(t, st, "me", "my-box")
+	seed(t, st, "person", "person-box")
+	t.Setenv("PAGER_SESSION", "me")
+	s := start(t, st)
+	ask := map[string]any{"name": "msg_send", "arguments": map[string]any{"target": "person-box", "body": "Deploy?", "ask_approval": true, "event_id": "q"}}
+	s.call(2, "tools/call", ask)
+	if _, err := st.Exec(t.Context(), "UPDATE messages SET approval = 'approved'"); err != nil {
+		t.Fatal(err)
+	}
+	if got := text(t, s.call(3, "tools/call", ask)); !strings.Contains(got, "sent #1") || strings.Contains(got, "approv") {
+		t.Errorf("the receipt speaks of an approval:\n%s", got)
 	}
 }

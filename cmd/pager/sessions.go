@@ -153,7 +153,7 @@ func attach(args []string) error {
 	name, _, err := registry.EnsureAutoAlias(ctx, st, rec.ID)
 	switch {
 	case err != nil:
-		fmt.Printf("warning: this session has no name yet: %v\n", err)
+		fmt.Printf("warning: this session has no name yet: %s\n", display.Line(err.Error()))
 	case name != "":
 		fmt.Printf("name:     %s\n", display.Line(name))
 	}
@@ -251,7 +251,7 @@ func whoami(args []string) error {
 		fmt.Println("session: unattributed — sending needs --session, PAGER_SESSION, or --human")
 		return nil
 	}
-	fmt.Printf("session: %s (via %s)\n", ref.SessionID, ref.Source)
+	fmt.Printf("session: %s (via %s)\n", display.Line(ref.SessionID), ref.Source)
 	if name == "" {
 		fmt.Println("name:    none — it is assigned once a hook runs with the host detected")
 		return nil

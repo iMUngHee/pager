@@ -104,10 +104,12 @@ const (
 type Verdict struct {
 	State  State
 	Reason string // why it is Unchecked
-	// Asked is the question's id and Question its whole body. Question is empty
-	// unless the answer is Approved or Declined, when the signature covers it.
+	// Asked is the question's id, Question its whole body and SignedAt when the
+	// person answered. The last two are empty unless the answer is Approved or
+	// Declined, when the signature covers them.
 	Asked    int64
 	Question string
+	SignedAt int64
 }
 
 const (
@@ -174,9 +176,9 @@ func weigh(r Reply, answer string, q *question, session string, keys approval.So
 	case approval.CheckText(q.body) != nil || approval.CheckText(answer) != nil || !known.Verify(signed, r.Signature):
 		v.State = Invalid
 	case r.Decision == approval.Approve:
-		v.State, v.Question = Approved, q.body
+		v.State, v.Question, v.SignedAt = Approved, q.body, r.SignedAt
 	case r.Decision == approval.Decline:
-		v.State, v.Question = Declined, q.body
+		v.State, v.Question, v.SignedAt = Declined, q.body, r.SignedAt
 	default:
 		v.State = Invalid
 	}
@@ -202,9 +204,9 @@ func receive(ctx context.Context, c *sql.Conn, m message, keys approval.Source) 
 			age := m.createdAt - m.reply.SignedAt
 			switch {
 			case age > maxAnswerAge.Milliseconds() || -age > maxClockLead.Milliseconds():
-				m.verdict.State, m.verdict.Question = Late, ""
+				m.verdict = Verdict{State: Late, Asked: m.reply.ID}
 			case q.decidedBy != 0:
-				m.verdict.State, m.verdict.Question = Repeated, ""
+				m.verdict = Verdict{State: Repeated, Asked: m.reply.ID}
 			}
 		}
 	}
@@ -312,7 +314,10 @@ func (v Verdict) Line(cut bool) string {
 	case Approved, Declined:
 		first, _, _ := strings.Cut(v.Question, "\n")
 		quoted := display.Clip(first, maxQuoted)
-		said = fmt.Sprintf("verified — the person %s your #%d \"%s\"", v.State, v.Asked, quoted)
+		// The time is signed too. It tells an old answer, put back into the store
+		// for the same question asked again, from a new one.
+		said = fmt.Sprintf("verified — the person %s your #%d \"%s\", signed %s", v.State, v.Asked, quoted,
+			time.UnixMilli(v.SignedAt).UTC().Format("2006-01-02 15:04 UTC"))
 		if cut || quoted != v.Question {
 			said += " — read the whole question and answer with msg_list before you act on it"
 		}

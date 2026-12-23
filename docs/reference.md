@@ -342,7 +342,7 @@ nothing. **These fields are a contract**; new ones may be added.
 | `approval_wanted` | The sender asks for a [signed answer](#signed-approvals). |
 | `in_reply_to` | The question this answers, as `{"store", "id"}` in the sense of `origin_store` and `origin_id`, or null. |
 | `approval`, `approval_reason` | What the answer is worth as an approval, or null. See [Signed approvals](#signed-approvals). |
-| `question` | The whole question that an `approved` or `declined` answer covers, or null. |
+| `question`, `signed_at` | The whole question that an `approved` or `declined` answer covers, and when the person signed it (RFC 3339, UTC). Otherwise null. |
 
 `pager read <id>... --session <id>` marks messages as read. If any id is not in
 that inbox, nothing is marked. Repeating a call is safe.
@@ -420,7 +420,7 @@ and above the quoted body:
 
 ```
 [#57] from me
-  approval: verified — the person approved your #12 "Deploy 1.4.2 to production?"
+  approval: verified — the person approved your #12 "Deploy 1.4.2 to production?", signed 2026-12-24 05:10 UTC
 > Yes, but after 18:00.
 ```
 
@@ -435,6 +435,8 @@ What a session should know about that line:
   what the person answered, not who asked. When the line shows only part of it, read
   the question and the answer whole with `msg_list` first: there the lines of the
   question start with `? `, the lines of the answer with `> `.
+- **Check the time it was signed.** An old answer that someone put back into the store
+  shows its old time.
 - **Verified is not permission for more** than the question said.
 
 A signature is good for one hour after it was made, and a question is decided once:
@@ -490,7 +492,7 @@ two different texts never look the same.
 
 `send --json` prints what this store made of the answer when it arrived: `approval`,
 with one of the words below, and `approval_reason`. `ls --json` prints the same two
-for each answer, checked again at that moment, and `question`.
+for each answer, checked again at that moment, with `question` and `signed_at`.
 
 | `approval` | Meaning |
 | --- | --- |
@@ -506,9 +508,9 @@ for each answer, checked again at that moment, and `question`.
 `pager ls --json`, run by the session that asked, check the signature with the key
 file of the machine. `send --json`, `pager export` and the archive only record what
 was found when the answer arrived, in a process of the sender. Another process of the
-same user can still hide an answer, change when it seems to have arrived, or show it to
-a session that did not ask. It cannot make up a decision, an answer or a question that
-the person signed. That holds as long as the asking session runs the real `pager`;
+same user can still hide an answer, change when it seems to have arrived, put an old one
+back for the same question under the same id, or show it to a session that did not ask. It cannot make up a decision, an answer, a question or a
+signing time that the person signed. That holds as long as the asking session runs the real `pager`;
 pager does not defend against root or against a process that replaces the binary, and it
 cannot know whether the app showed the person the text they signed.
 

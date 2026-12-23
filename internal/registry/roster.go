@@ -109,9 +109,9 @@ func FormatRoster(view RosterView, now int64, withPurpose bool) string {
 		}
 		fmt.Fprintln(tw, header)
 		for _, e := range view.Entries {
-			row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s", display.Line(e.Name), e.Tool, e.Root, e.State.Host, display.Ago(now, e.LastSeen), e.State.Thread)
+			row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s", display.Line(e.Name), display.Line(e.Tool), display.Line(e.Root), e.State.Host, display.Ago(now, e.LastSeen), e.State.Thread)
 			if withPurpose {
-				row += "\t" + e.Purpose
+				row += "\t" + display.Line(e.Purpose)
 			}
 			fmt.Fprintln(tw, row)
 		}

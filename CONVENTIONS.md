@@ -69,8 +69,10 @@ Each rule ends with what enforces it, or why nothing does.
   with `%w` when a caller may test for it (CRC, Error Strings; GBP, Error
   handling). An ignored error has its reason beside it.
   [unchecked: staticcheck covers the case, but the wording and the reason need a reader]
-- Text that another session wrote is printed through `display`.
-  [unchecked: a string does not say where it came from; TestStoredAliasCannotForgeALine and its neighbours cover the outputs that exist]
+- Text that another session wrote is printed through `display`. That is every value
+  read from the store, also one a CHECK clause seems to limit, and every error that may
+  quote one. A new command, hook output or MCP tool that prints is added to the check.
+  [check: TestNoStoredTextLooksLikeAnApproval, TestErrorsOfCommandsStayOnOneLine, TestErrorsStayOnOneLine]
 
 ## Output
 

@@ -26,6 +26,7 @@ import (
 	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/dispatch"
+	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/registry"
 	"github.com/iMUngHee/pager/internal/sessionref"
 	"github.com/iMUngHee/pager/internal/store"
@@ -332,7 +333,7 @@ func parse(r io.Reader) (Input, bool) {
 // requested again on each prompt until a resume after the holder has let the
 // name go.
 func sessionTitleFor(ctx context.Context, st *store.Store, event string, in Input, name string) string {
-	if event != EventUserPromptSubmit || name == "" || in.SessionTitle == name {
+	if event != EventUserPromptSubmit || name == "" || in.SessionTitle == name || display.Line(name) != name {
 		return ""
 	}
 	if !strings.HasPrefix(os.Getenv("AI_AGENT"), "claude-code_") {

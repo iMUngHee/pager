@@ -51,7 +51,7 @@ type Result struct {
 
 // Head is the first line both front ends print for a send.
 func (r Result) Head() string {
-	return fmt.Sprintf("sent #%d to %s (hop %d, %s)", r.Sent.ID, display.Line(r.Address), r.Sent.Hop, r.Sent.Origin)
+	return fmt.Sprintf("sent #%d to %s (hop %d, %s)", r.Sent.ID, display.Line(r.Address), r.Sent.Hop, display.Line(r.Sent.Origin))
 }
 
 // Send resolves req.Target, writes the message and reports on it.
@@ -125,8 +125,14 @@ func send(ctx context.Context, st *store.Store, req Request, on hosts) (Result, 
 		return Result{}, err
 	}
 	res := Result{Sent: sent, Address: found.Alias}
-	if line := sent.Verdict.Line(false); line != "" {
-		res.Lines = append(res.Lines, "on arrival, "+line)
+	// For whoever answered. It is not worded like the line a session trusts,
+	// because after a retry it is only what the store holds.
+	if v := sent.Verdict; req.Reply.Store != "" && v.State != "" {
+		note := "note: this answer was judged on arrival: " + display.Line(string(v.State))
+		if v.Reason != "" {
+			note += " (" + display.Line(v.Reason) + ")"
+		}
+		res.Lines = append(res.Lines, note)
 	}
 	if sent.Warning != "" {
 		res.Lines = append(res.Lines, "note: "+display.Line(sent.Warning))

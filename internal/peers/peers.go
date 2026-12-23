@@ -490,10 +490,11 @@ func FormatFooter(peers []Seen, now int64) string {
 	}
 	parts := make([]string, len(peers))
 	for i, p := range peers {
+		name := display.Line(p.Name)
 		if p.LastRelay == 0 {
-			parts[i] = p.Name + " (no relay seen)"
+			parts[i] = name + " (no relay seen)"
 		} else {
-			parts[i] = p.Name + " (last relay " + display.Ago(now, p.LastRelay) + ", observed locally)"
+			parts[i] = name + " (last relay " + display.Ago(now, p.LastRelay) + ", observed locally)"
 		}
 	}
 	return "\npeers: " + strings.Join(parts, ", ") +

@@ -17,6 +17,7 @@ import (
 
 	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/relay"
 	"github.com/iMUngHee/pager/internal/sessionref"
 	"github.com/iMUngHee/pager/internal/store"
@@ -95,7 +96,8 @@ func versionCmd(args []string) error {
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintf(os.Stderr, "pager: %v\n", err)
+		// Agents read this too, and it may quote what another session stored.
+		fmt.Fprintf(os.Stderr, "pager: %s\n", display.Line(err.Error()))
 		os.Exit(exitCode(err))
 	}
 }

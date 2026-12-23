@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/peers"
 	"github.com/iMUngHee/pager/internal/relay"
 	"github.com/iMUngHee/pager/internal/store"
@@ -78,7 +79,7 @@ func peerCmd(args []string) error {
 		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(tw, "NAME\tSTORE\tPENDING\tSEQ")
 		for _, p := range registered {
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%d\n", p.Name, p.StoreID, p.Pending, p.OutSeq)
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%d\n", display.Line(p.Name), display.Line(p.StoreID), p.Pending, p.OutSeq)
 		}
 		return tw.Flush()
 

@@ -300,7 +300,7 @@ pager alias me --session <id>
 | `approval_wanted` | 발신자가 [서명된 답](#서명된-승인)을 요청했는지 |
 | `in_reply_to` | 어느 질문에 대한 답인지 알려 주는 `{"store", "id"}`. 질문의 `origin_store`와 `origin_id`이며, 없으면 null |
 | `approval`, `approval_reason` | 답을 승인으로 볼 수 있는지. 승인과 관계없으면 null. [서명된 승인](#서명된-승인) 참고 |
-| `question` | `approved`나 `declined`인 답이 가리키는 질문 전체. 아니면 null |
+| `question`, `signed_at` | `approved`나 `declined`인 답이 가리키는 질문 전체와 사람이 서명한 시각(RFC 3339, UTC). 아니면 null |
 
 `pager read <id>... --session <id>`는 메시지를 읽음으로 표시한다. 그 수신함에 없는 id가 하나라도
 있으면 아무것도 표시하지 않는다. 같은 호출을 반복해도 안전하다.
@@ -371,7 +371,7 @@ pager send <reply_to> --session <id> --human --json \
 
 ```
 [#57] from me
-  approval: verified — the person approved your #12 "Deploy 1.4.2 to production?"
+  approval: verified — the person approved your #12 "Deploy 1.4.2 to production?", signed 2026-12-24 05:10 UTC
 > 네, 18시 이후에 하세요.
 ```
 
@@ -384,6 +384,7 @@ pager send <reply_to> --session <id> --human --json \
 - **내가 물은 질문이 맞는지 비교한다.** 서명은 사람이 무엇에 답했는지를 증명할 뿐, 누가 물었는지는
   증명하지 않는다. 줄에 질문의 일부만 나오면 먼저 `msg_list`로 질문과 답을 끝까지 읽는다. 거기서
   질문은 `? `로, 답은 `> `로 시작한다.
+- **서명한 시각을 확인한다.** 누군가 예전 답을 저장소에 다시 넣으면 예전 시각이 나온다.
 - **질문에 적힌 일만 승낙받은 것이다.** 그보다 넓은 권한을 뜻하지 않는다.
 
 서명은 한 시간 동안 유효하고, 질문 하나는 한 번만 결정된다. 유효한 첫 답이 결정하고 그 뒤의 답은
@@ -435,7 +436,7 @@ pager send <reply_to> --session <id> --human --json \
 
 `send --json`은 답이 도착했을 때 이 저장소가 내린 판정을 `approval`과 `approval_reason`으로 출력한다.
 `approval`은 아래 단어 중 하나다. `ls --json`은 조회할 때마다 다시 확인한 판정을 같은 두 필드로
-출력하고 `question`도 함께 준다.
+출력하고 `question`과 `signed_at`도 함께 준다.
 
 | `approval` | 의미 |
 | --- | --- |
@@ -450,8 +451,8 @@ pager send <reply_to> --session <id> --human --json \
 **무엇이 증거인가.** 질문한 세션이 받은 훅 출력, `msg_list`, 직접 실행한 `pager ls --json`은 그 컴퓨터의
 키 파일로 서명을 확인한 결과다. `send --json`, `pager export`, 아카이브는 답이 도착했을 때 보낸 쪽
 프로세스가 내린 판정을 기록한 것일 뿐이다. 같은 사용자의 다른 프로세스는 여전히 답을 숨기거나, 도착
-시각을 바꾸거나, 묻지 않은 세션에 보여 줄 수 있다. 그러나 사람이 서명한 결정, 답, 질문을 지어낼 수는
-없다. 이 보장은 질문한 세션이 진짜 `pager`를 실행할 때 성립한다. root나 실행 파일을 바꿔치기하는
+시각을 바꾸거나, 같은 id의 같은 질문에 예전 답을 다시 붙이거나, 묻지 않은 세션에 보여 줄 수 있다.
+그러나 사람이 서명한 결정, 답, 질문, 서명 시각을 지어낼 수는 없다. 이 보장은 질문한 세션이 진짜 `pager`를 실행할 때 성립한다. root나 실행 파일을 바꿔치기하는
 프로세스는 막지 못하고, 앱이 서명한 내용을 사람에게 그대로 보여 줬는지도 알 수 없다.
 
 0.14.0 전에 시작된 MCP 서버는 아무것도 확인하지 않는다. 승인을 믿고 일하기 전에 세션을 다시 시작한다.

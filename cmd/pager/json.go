@@ -34,6 +34,7 @@ type listedJSON struct {
 	Approval       *string    `json:"approval"`
 	ApprovalReason *string    `json:"approval_reason"`
 	Question       *string    `json:"question"`
+	SignedAt       *string    `json:"signed_at"`
 }
 
 // replyJSON names a question by where it was first written.
@@ -62,7 +63,9 @@ func newListedJSON(messages []deliver.Listed) []listedJSON {
 		}
 		verdict := m.Answer.Verdict(keys)
 		out[i].Approval, out[i].ApprovalReason = orNull(string(verdict.State)), orNull(verdict.Reason)
-		out[i].Question = orNull(verdict.Question)
+		if out[i].Question = orNull(verdict.Question); verdict.SignedAt != 0 {
+			out[i].SignedAt = orNull(jsonTime(verdict.SignedAt))
+		}
 	}
 	return out
 }

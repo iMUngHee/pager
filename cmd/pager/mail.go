@@ -231,7 +231,7 @@ func read(args []string) error {
 	}
 	fmt.Printf("%d message(s) marked as read\n", n)
 	if err := dispatch.ClearWakes(ctx, st, owner); err != nil {
-		fmt.Printf("note: pending wake cleanup was deferred (%v)\n", err)
+		fmt.Printf("note: pending wake cleanup was deferred (%s)\n", display.Line(err.Error()))
 	}
 	return nil
 }

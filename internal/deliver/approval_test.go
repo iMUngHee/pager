@@ -125,12 +125,12 @@ func TestApprovalReachesTheSessionThatAsked(t *testing.T) {
 		if sent.Verdict.State != tc.state {
 			t.Fatalf("on arrival: %+v, want %s", sent.Verdict, tc.state)
 		}
-		want := Verdict{State: tc.state, Asked: id, Question: "Deploy 1.4.2?"}
+		want := Verdict{State: tc.state, Asked: id, Question: "Deploy 1.4.2?", SignedAt: c.st.Now()}
 		if got := c.shown("A", sent.ID, c.who.Source); got != want {
 			t.Errorf("shown: %+v, want %+v", got, want)
 		}
 		out := c.injected("A", DefaultLimits(), c.who.Source)
-		head := fmt.Sprintf("[#%d] from me\n  approval: verified — the person %s your #%d \"Deploy 1.4.2?\"\n> after 18:00\n", sent.ID, tc.state, id)
+		head := fmt.Sprintf("[#%d] from me\n  approval: verified — the person %s your #%d \"Deploy 1.4.2?\", signed 2026-08-04 12:00 UTC\n> after 18:00\n", sent.ID, tc.state, id)
 		if !strings.Contains(out, head) {
 			t.Errorf("hook output:\n%s\nwant in it:\n%s", out, head)
 		}
@@ -550,6 +550,24 @@ func TestApprovalLineSaysWhatIsMissing(t *testing.T) {
 		if !strings.Contains(line, tc.quoted) || strings.Contains(line, whole) != tc.told || strings.Contains(line, "\n") {
 			t.Errorf("%s: %s", name, line)
 		}
+	}
+}
+
+// TestOldApprovalShowsItsTime: whoever edits the store can put an old answer
+// back for the same question under the same id, but not with a new time.
+func TestOldApprovalShowsItsTime(t *testing.T) {
+	t.Parallel()
+	c := newConsent(t)
+	id := c.ask("Deploy?")
+	sent := c.send(c.answer(id, approval.Approve, "yes"))
+	c.clock.Advance(48 * time.Hour)
+	c.exec("UPDATE messages SET created_at = ?, delivered_at = NULL", c.st.Now())
+	if out := c.injected("A", DefaultLimits(), c.who.Source); !strings.Contains(out, "signed 2026-08-04 12:00 UTC") {
+		t.Errorf("the hook hides that the approval is two days old:\n%s", out)
+	}
+	c.exec("UPDATE messages SET signed_at = ? WHERE id = ?", c.st.Now(), sent.ID)
+	if got := c.shown("A", sent.ID, c.who.Source); got.State != Invalid {
+		t.Errorf("with a new time: %+v, want %s", got, Invalid)
 	}
 }
 

@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iMUngHee/pager/internal/approval"
 	"github.com/iMUngHee/pager/internal/approval/approvaltest"
@@ -27,6 +29,7 @@ type answerRow struct {
 	Approval       *string `json:"approval"`
 	ApprovalReason *string `json:"approval_reason"`
 	Question       *string `json:"question"`
+	SignedAt       *string `json:"signed_at"`
 	InReplyTo      *struct {
 		Store string `json:"store"`
 		ID    int64  `json:"id"`
@@ -62,12 +65,18 @@ func TestApprovalThroughTheCommands(t *testing.T) {
 	}
 
 	// The app sends again when it did not hear back.
-	args := signedArgs(person, q, approval.Approve, "- yes, after 18:00", openDB(t, db).Now())
+	at := openDB(t, db).Now()
+	args := signedArgs(person, q, approval.Approve, "- yes, after 18:00", at)
 	for _, existing := range []bool{false, true} {
 		sent := fromJSON[sentAnswer](t, mustRun(t, args...))
 		if sent.Existing != existing || sent.Approval == nil || *sent.Approval != "approved" {
 			t.Fatalf("sent = %+v, want approved and existing=%v", sent, existing)
 		}
+	}
+
+	plain := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--json" })
+	if out := mustRun(t, plain...); !strings.Contains(out, "\nnote: this answer was judged on arrival: approved\n") {
+		t.Errorf("the receipt in text:\n%s", out)
 	}
 
 	rows := fromJSON[[]answerRow](t, mustRun(t, "ls", "--json", "--session", "a"))
@@ -79,8 +88,11 @@ func TestApprovalThroughTheCommands(t *testing.T) {
 		a.InReplyTo == nil || a.InReplyTo.Store != q.OriginStore || a.InReplyTo.ID != q.OriginID || a.Body != "- yes, after 18:00" {
 		t.Errorf("the answer as the agent lists it: %+v", a)
 	}
+	if want := time.UnixMilli(at).UTC().Format("2006-01-02T15:04:05"); a.SignedAt == nil || !strings.HasPrefix(*a.SignedAt, want) {
+		t.Errorf("signed_at = %v, want %s", a.SignedAt, want)
+	}
 	hook := hookTurn(t, db, "a")
-	if want := `approval: verified — the person approved your #1 "Deploy 1.4.2?" — read the whole question`; !strings.Contains(hook, want) &&
+	if want := `approval: verified — the person approved your #1 "Deploy 1.4.2?", signed ` + time.UnixMilli(at).UTC().Format("2006-01-02 15:04 UTC") + ` — read the whole question`; !strings.Contains(hook, want) &&
 		!strings.Contains(hook, strings.ReplaceAll(want, `"`, `\"`)) {
 		t.Errorf("the hook does not say %s:\n%s", want, hook)
 	}

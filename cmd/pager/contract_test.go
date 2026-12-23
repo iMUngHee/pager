@@ -102,6 +102,7 @@ func TestJSONFieldsThatAppsRead(t *testing.T) {
 			"[].reply_session string",
 			"[].reply_to string",
 			"[].sender_label string",
+			"[].signed_at null",
 			"[].src_peer null",
 			"[].state string",
 		}},
