@@ -132,7 +132,7 @@ func NextSeq(ctx context.Context, c *sql.Conn, name string, version int) (link s
 		return "", 0, fmt.Errorf("peer %q has not reported its relay version; relay ordinary mail first to confirm v%d support", name, version)
 	}
 	if maxV != 0 && version > maxV {
-		return "", 0, fmt.Errorf("peer %q reads up to relay v%d; upgrade pager on %q to send v%d mail", name, maxV, name, version)
+		return "", 0, fmt.Errorf("peer %q reads up to relay v%d and this message needs v%d; upgrade pager there, then relay an ordinary message so that this store learns of it", name, maxV, version)
 	}
 	return link, seq, nil
 }
