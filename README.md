@@ -129,6 +129,7 @@ states the exact terms.
 | `pager alias <name>` | Choose my own name. |
 | `pager claim <name>` | Take over an unheld inbox or one whose dedicated host is confirmed gone. |
 | `pager claim <name> --allow-unknown` | Deliberately take over a stale unknown holder; a recent or available holder is still refused. |
+| `pager approval` | Whose signature counts as the person's approval. |
 | `pager export` | Dump the whole store as JSONL. |
 
 `LAST` is the time since a hook ran, not a session timeout. `HOST` describes the
@@ -184,6 +185,10 @@ A message body is text another agent wrote, landing in your context. That is a
 prompt-injection path, and it cannot be designed away — only reduced. pager
 always shows the sender, wraps the body as data rather than instructions, and
 caps its length.
+
+When an agent must not act on another agent's word, it can ask for an answer that the
+person signed with their own key, and pager says whether the signature is theirs. See
+[Signed approvals](docs/reference.md#signed-approvals).
 
 The store is local to your user account, and pager never opens a network
 connection. Mail relayed from another store is marked as such on a line pager

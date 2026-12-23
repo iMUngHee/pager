@@ -17,7 +17,8 @@ go. Different versions of the binary can have that file open at once.
 | `internal/mcpsrv` | The MCP tools and the caller identity they accept |
 | `internal/dispatch` | One send from start to finish: resolve, store, look at who is there, poke |
 | `internal/relay` | Mail between two stores as lines of JSON: `Out`, `In`, `Ack`, `Wait`, and the `--force` cancellations |
-| `internal/deliver` | Messages: the only insert, causal depth, the delivery lease, what reading records, waiting for new mail, the loop breaker |
+| `internal/approval` | What a person signs to approve something, and the key file that says whose signature counts. It reads no database |
+| `internal/deliver` | Messages: the only insert, what an answer is worth as an approval, causal depth, the delivery lease, what reading records, waiting for new mail, the loop breaker |
 | `internal/registry` | Who is on this machine: aliases, resolving a target to one, the roster, stranded names |
 | `internal/peers` | The other stores mail is relayed with, their links and their sequence numbers |
 | `internal/presence` | What a recorded session's hook age and runtime say about it. It reads no database |
@@ -29,8 +30,8 @@ go. Different versions of the binary can have that file open at once.
 | `internal/clock`, `internal/version` | The time source; the release name |
 
 `internal/policy` is tests only: it reads the source and enforces what this
-document and the conventions say. `internal/codex/codextest` and
-`internal/store/storetest` support the tests of other packages.
+document and the conventions say. `internal/approval/approvaltest`,
+`internal/codex/codextest` and `internal/store/storetest` support the tests of other packages.
 
 ### Rows
 
@@ -74,6 +75,16 @@ session from the call's `_meta.threadId` when Codex supplies it and requires a
 hook to have recorded it recently (`registry.FreshCodex`); there is no tool
 argument for it. No identity means the send is refused.
 [docs/session-binding.md](docs/session-binding.md) is the contract.
+
+**Whether the person said it.** Every session runs as the same user, so nothing in
+the store proves who wrote a row, and a sender can run pager where `/etc` is its own
+(a mount namespace needs no privileges). So `deliver` judges a signed answer twice.
+On arrival, `receive` decides what only that moment can: in time, first, for the
+session that asked. When shown, in the process of the session that asked,
+`Answer.Verdict` checks the signature against the root-owned key file, and only that
+can say approved. The stored verdict is unexported, so other packages cannot show it by
+mistake. What it does not cover is in
+[docs/reference.md](docs/reference.md#signed-approvals).
 
 **Lines from another store.** `relay.lineReader` bounds a line and `importOne`
 validates it before anything is stored. Import, the received mark and a
@@ -152,6 +163,12 @@ package once something else needs it too, as with `internal/codex`.
 - **Every candidate is judged at one time.** `ResolveTarget`, `Roster` and
   `OrphanAliases` read the clock once, so two sessions with the same heartbeat
   cannot fall on different sides of the staleness limit.
+- **The person's keys are in a file, not in the store.** The store is writable by
+  every session the approval protects against. The path is a constant for the same
+  reason, and `pager approval` shows the file and never writes it.
+- **The first decision is written on the question.** Answers are pruned 30 days after
+  they were read, and an unread question stays longer; an index over the answers would
+  let it be decided again (`deliver.receive`).
 - **Lookups live with their rows, not in one data layer.** The correctness of
   delivery is in exact SQL conditions, and a repository layer would separate
   them from the rule each enforces.

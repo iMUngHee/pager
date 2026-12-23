@@ -66,7 +66,20 @@
   the CLI refused an extended event and sent the next basic message at seq 2.
 - macOS and Windows: only the test suite has run it.
 
+## Signed approvals (0.14.0)
+
+- Linux, 2026-12-24: the test suite runs the attack the design is about, a sender in
+  a user and mount namespace whose `/etc/pager/approval-keys` is its own file. The
+  answer is stored as approved there, and the session that asked is told it could not
+  be checked. The bytes of `internal/approval/testdata/vector.json` were built a second
+  time by an independent Python script.
+- macOS and Windows: only the test suite has run it. On Windows no signature is
+  checked, because pager does not read access control lists.
+
 ## Pending checks
+
+- macOS: a real key in the Secure Enclave, with `/etc` a link to `/private/etc`, from
+  `sudo` to the line in a session.
 
 - macOS and Windows: `make hooks` followed by a push. The hook needs `sh` and
   `make`, and the Makefile bash.
