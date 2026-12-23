@@ -33,12 +33,20 @@
 - macOS arm64 and Windows amd64: `go vet` passes on the sources and tests.
   Nothing was run there.
 
+## Continuous checks (0.9.2)
+
+- `.github/workflows/check.yml` runs `make check` natively on GitHub's current
+  Linux, macOS arm64 and Windows amd64 images, with the Go version `go.mod` asks
+  for. The first runs, on 2026-12-24, passed on Linux and macOS and found the
+  startup credit race on Windows, fixed in the same release.
+- The suite stands in for the hosts: no real Claude Code or Codex is reached on
+  those machines.
+
 ## Pending checks
 
-- macOS and Windows: run the 0.9.1 suite natively, and `make hooks` followed by
-  a push. The hook needs `sh` and `make`, and the Makefile bash.
-- Windows: run the 0.8.0 suite natively, including custom archive paths and
-  literal URI punctuation. macOS/Windows: run an automation send from an OS
+- macOS and Windows: `make hooks` followed by a push. The hook needs `sh` and
+  `make`, and the Makefile bash.
+- macOS/Windows: run an automation send from an OS
   timer (launchd, Task Scheduler). Consistent database path spelling
   (including case) is required; aliases of the same underlying file are
   outside the archive naming contract.

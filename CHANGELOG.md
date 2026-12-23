@@ -18,6 +18,31 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.9.2 — 2026-12-24
+
+The waits 0.9.1 left are shorter, and every push is now tested on Linux, macOS
+and Windows.
+
+### Changed
+
+- A Codex daemon that does not answer is given 250 ms instead of a second, in
+  `pager who`, `msg_roster` and a send to a name fragment that matches a quiet
+  session. A healthy one answers in about a millisecond. (5a634b1)
+
+### Fixed
+
+- `pager relay out` took the write lock although it only reads, so it stayed
+  blocked for as long as another session was writing. With the lock held it now
+  finishes in 7 ms with 100 messages pending. (2129c99)
+- On Windows, overlapping hooks of one Codex session could mistake each other for
+  a failure while taking the record of mail delivered at startup, and let an
+  already handled wake start an empty turn. No mail was lost. (1fcffa2)
+
+### Upgrading
+
+No schema or relay protocol change, so an older binary can still open the store
+and relay with this one. Restart MCP servers to pick up the shorter wait.
+
 ## 0.9.1 — 2026-12-24
 
 pager waits for less: a reader no longer queues behind a writer, and the Codex
