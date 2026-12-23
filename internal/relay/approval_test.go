@@ -353,3 +353,43 @@ func TestApprovalDowngradedAnswer(t *testing.T) {
 		t.Fatalf("downgraded answer: %+v", r)
 	}
 }
+
+func TestApprovalUnknownReportRefusesBatch(t *testing.T) {
+	a, b := pair(t)
+	ask(t, a, b)
+	r := transfer(t, b, "mac", out(t, a), nil)
+	batch := encode(t, r)
+	r.Approval = &Approval{Value: "verified"}
+	if code := ack(t, a, append(batch, encode(t, r)...)); code != 2 {
+		t.Fatalf("ack exit = %d", code)
+	}
+	if len(out(t, a)) == 0 {
+		t.Fatal("applied a result before refusing the batch")
+	}
+}
+
+func TestApprovalUnsignedFollowUpDoesNotBounce(t *testing.T) {
+	a, b := pair(t)
+	q := ask(t, a, b)
+	transfer(t, b, "mac", out(t, a), nil)
+	req := deliver.SendRequest{
+		Sender: "person", Human: true, Alias: "alice@mac", Peer: "mac", Body: "Which version?",
+		Reply: deliver.Reply{Store: a.id, ID: q.ID},
+	}
+	if _, err := deliver.Send(t.Context(), b.st, req); err != nil {
+		t.Fatal(err)
+	}
+	r := transfer(t, a, "vm", relayStream(t, b, "mac"), nil)
+	if r.V != 1 || r.Approval == nil || r.Approval.Value != deliver.Unsigned {
+		t.Fatalf("follow-up: %+v", r)
+	}
+	if err := Ack(t.Context(), b.st, "mac", bytes.NewReader(encode(t, r)), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, b, "SELECT count(*) FROM messages WHERE dst_peer='mac' AND approval='unsigned'"); n != 1 {
+		t.Fatal("missing unsigned report")
+	}
+	if n := count(t, b, "SELECT count(*) FROM messages WHERE alias='bob' AND cause_id IS NOT NULL"); n != 0 {
+		t.Fatalf("bounces = %d", n)
+	}
+}

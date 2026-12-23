@@ -53,6 +53,13 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 		if err := json.Unmarshal(line, &r); err != nil {
 			return exitf(2, "refused: malformed result: %v", err)
 		}
+		if r.Approval != nil {
+			switch r.Approval.Value {
+			case deliver.Approved, deliver.Declined, deliver.Late, deliver.Invalid, deliver.NotYours, deliver.Repeated, deliver.Unsigned, deliver.Unchecked:
+			default:
+				return exitf(2, "refused: unknown approval result")
+			}
+		}
 		results = append(results, r)
 	}
 
@@ -109,13 +116,9 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 			var value deliver.State
 			var note string
 			if r.Approval != nil && r.Status != StatusRejected {
-				switch r.Approval.Value {
-				case deliver.Approved, deliver.Declined, deliver.Late, deliver.Invalid, deliver.NotYours, deliver.Repeated, deliver.Unsigned:
-					value = r.Approval.Value
-				case deliver.Unchecked:
-					value, note = deliver.Unchecked, cleanReason(r.Approval.Reason)
-				default:
-					value, note = deliver.Unchecked, "unknown approval result"
+				value = r.Approval.Value
+				if value == deliver.Unchecked {
+					note = cleanReason(r.Approval.Reason)
 				}
 			}
 
@@ -145,7 +148,7 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 				what = "arrived as ordinary mail. Upgrade pager on " + name + " and ask for approval again"
 			case signed && value == "":
 				what = "arrived without an approval result"
-			case value != "" && value != deliver.Approved && value != deliver.Declined:
+			case signed && value != deliver.Approved && value != deliver.Declined:
 				what = "did not count as a decision: " + string(value)
 				if note != "" {
 					what += " (" + note + ")"
