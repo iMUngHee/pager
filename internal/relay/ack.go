@@ -81,17 +81,28 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 
 		now := st.Now()
 		for _, r := range results {
+			if r.Link.Store != own {
+				ignored++
+				continue
+			}
 			var final string
 			switch r.Status {
 			case StatusImported, StatusDuplicate:
 				final = r.Status
 			case StatusRejected:
 				final = StatusRejected + ": " + cleanReason(r.Reason)
-			default: // deferred, refused, or a status this binary does not know
+			case StatusDeferred, StatusRefused:
+				// The version is useful even though the mail stays pending.
+			default:
 				ignored++
 				continue
 			}
-			if r.Link.Store != own {
+			if r.MaxV >= r.V {
+				if err := peers.RememberVersion(ctx, c, name, r.Link.ID, r.Link.Seq, r.OriginID, r.MaxV); err != nil {
+					return err
+				}
+			}
+			if final == "" {
 				ignored++
 				continue
 			}

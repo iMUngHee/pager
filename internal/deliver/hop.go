@@ -179,7 +179,7 @@ func Send(ctx context.Context, st *store.Store, req SendRequest) (Sent, error) {
 		// refusal, before or after, rolls the number back with everything else.
 		if req.Peer != "" {
 			m.dstPeer = req.Peer
-			if m.dstLink, m.dstSeq, err = peers.NextSeq(ctx, c, req.Peer); err != nil {
+			if m.dstLink, m.dstSeq, err = peers.NextSeq(ctx, c, req.Peer, req.Metadata.RelayVersion(hop)); err != nil {
 				return err
 			}
 		}

@@ -275,3 +275,23 @@ func (p pausedLoop) sentBody(t *testing.T) string {
 	}
 	return body
 }
+
+func TestRelayVersionUsesTheLowestReadableFormat(t *testing.T) {
+	for _, tc := range []struct {
+		meta      Metadata
+		hop, want int
+	}{
+		{Metadata{}, 0, 1},
+		{Metadata{Kind: "update", Activity: "unknown"}, 3, 1},
+		{Metadata{}, 4, 2},
+		{Metadata{Task: "job"}, 0, 2},
+		{Metadata{EventID: "event"}, 0, 2},
+		{Metadata{Kind: "result"}, 0, 2},
+		{Metadata{Activity: "idle"}, 0, 2},
+		{Metadata{Progress: "done"}, 0, 2},
+	} {
+		if got := tc.meta.RelayVersion(tc.hop); got != tc.want {
+			t.Errorf("%+v hop %d: v%d, want v%d", tc.meta, tc.hop, got, tc.want)
+		}
+	}
+}

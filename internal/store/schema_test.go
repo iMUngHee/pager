@@ -177,6 +177,7 @@ func TestMigrationsAreAppendOnly(t *testing.T) {
 		"9c304fea494ce99599800273d411ff86bc2bd3a5f922f41ec550701d0e0e2cb1", // 3 -> 4 (relay)
 		"fe335b8d5e1f59edc959e1b0ef5298ed89443319ef744f157616b241929b1725", // 4 -> 5 (cooperative loop metadata)
 		"f27e063288162bd490904f2b0f1ea90a5329ba6e64582c7ee4d899f1058d186b", // 5 -> 6 (automation identity)
+		"303d81bf64b6b75f6e61384d23100ded0ed9bacbab248d2a124719f92bff39ab", // 6 -> 7 (peer relay version)
 	}
 	if len(want) != len(migrations) {
 		t.Fatalf("%d migrations but %d digests — append the new entry's digest", len(migrations), len(want))
@@ -531,26 +532,8 @@ func TestTheRecordedVersionIsWhatWasReplayed(t *testing.T) {
 	}
 	defer conn.Close() //nolint:errcheck
 
-	// Seven entries, joined at 1: six run, and the version recorded must be 7 —
-	// the length of what ran, not schemaVersion.
-	//
-	// The list grows whenever a real migration lands, because its whole job is
-	// to be a different length from schemaVersion. The guard below is what says
-	// so: it fired when the purpose migration made the real log three long, and
-	// again when the relay migration made it four, which is the failure that
-	// stops this test from quietly becoming a tautology.
-	longer := []string{
-		migrations[0],
-		`ALTER TABLE messages ADD COLUMN listed_at INTEGER`,
-		`ALTER TABLE messages ADD COLUMN probe_only INTEGER`,
-		`ALTER TABLE messages ADD COLUMN probe_only_too INTEGER`,
-		`ALTER TABLE messages ADD COLUMN probe_only_three INTEGER`,
-		`ALTER TABLE messages ADD COLUMN probe_only_four INTEGER`,
-		`ALTER TABLE messages ADD COLUMN probe_only_five INTEGER`,
-	}
-	if len(longer) == schemaVersion {
-		t.Fatalf("the fixture list is %d long, the same as schemaVersion — it cannot tell them apart", len(longer))
-	}
+	// Keep the fixture one entry ahead of the released log.
+	longer := append(migrations[:], `CREATE TABLE probe_only (id INTEGER)`)
 
 	if _, err := conn.ExecContext(t.Context(), "BEGIN EXCLUSIVE"); err != nil {
 		t.Fatalf("begin: %v", err)
@@ -652,5 +635,32 @@ func TestUpgradeAutomationPreservesLegacyEvent(t *testing.T) {
 	}
 	if _, err := st.Exec(t.Context(), "INSERT INTO messages(alias,body,hop,origin,created_at,event_id,automation) VALUES('inbox','timer',0,'human',1,'event','gaebu')"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUpgradeLeavesExistingPeerVersionUnknown(t *testing.T) {
+	path := openAtVersion(t, 6)
+	db, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("INSERT INTO peers(name,store_id,link_id,out_seq,added_at) VALUES('vm','other','link',17,1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(t.Context(), path, clock.NewFake(testBase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var seq, maxV int
+	if err := s.QueryRowContext(t.Context(), "SELECT out_seq,max_v FROM peers WHERE name='vm' AND link_id='link'").Scan(&seq, &maxV); err != nil {
+		t.Fatal(err)
+	}
+	if seq != 17 || maxV != 0 {
+		t.Fatalf("seq=%d max_v=%d, want 17 and unknown", seq, maxV)
 	}
 }

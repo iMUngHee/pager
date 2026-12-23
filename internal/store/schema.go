@@ -46,6 +46,7 @@ CREATE INDEX loop_guard_updated ON loop_guard(updated_at);`, // 4 -> 5
 DROP INDEX messages_event;
 CREATE UNIQUE INDEX messages_event ON messages(automation, COALESCE(sender_session, ''), alias, task, event_id)
   WHERE event_id IS NOT NULL AND src_peer IS NULL;`, // 5 -> 6
+	`ALTER TABLE peers ADD COLUMN max_v INTEGER NOT NULL DEFAULT 0 CHECK (max_v >= 0)`, // 6 -> 7
 }
 
 // schemaVersion is the user_version this binary expects. len of an array is a

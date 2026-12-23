@@ -99,17 +99,40 @@ func Lookup(ctx context.Context, q store.Querier, name string) (Peer, error) {
 	return p, nil
 }
 
+// RememberVersion accepts even a refusal: a peer that cannot read the record
+// can still tell us its limit. Replays after completion or rebind teach nothing.
+func RememberVersion(ctx context.Context, c *sql.Conn, name, link string, seq, id int64, maxV int) error {
+	_, err := c.ExecContext(ctx, `
+		UPDATE peers SET max_v = ?1
+		 WHERE name = ?2 AND link_id = ?3 AND max_v != ?1
+		   AND EXISTS (SELECT 1 FROM messages
+		                WHERE id = ?4 AND dst_peer = ?2 AND dst_link = ?3 AND dst_seq = ?5
+		                  AND relayed_at IS NULL)`, maxV, name, link, id, seq)
+	if err != nil {
+		return fmt.Errorf("record relay version for %q: %w", name, err)
+	}
+	return nil
+}
+
 // NextSeq takes the next number of the peer's current link, on the write
 // transaction that stores the message it numbers, so a refusal afterwards gives
 // the number back. A peer removed since the address was parsed is ErrUnknown.
-func NextSeq(ctx context.Context, c *sql.Conn, name string) (link string, seq int64, err error) {
+func NextSeq(ctx context.Context, c *sql.Conn, name string, version int) (link string, seq int64, err error) {
+	var maxV int
 	err = c.QueryRowContext(ctx,
-		"UPDATE peers SET out_seq = out_seq + 1 WHERE name = ? RETURNING link_id, out_seq", name).Scan(&link, &seq)
+		"UPDATE peers SET out_seq = out_seq + 1 WHERE name = ? RETURNING link_id, out_seq, max_v", name).Scan(&link, &seq, &maxV)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, fmt.Errorf("%w %q", ErrUnknown, name)
 	}
 	if err != nil {
 		return "", 0, fmt.Errorf("allocate relay sequence: %w", err)
+	}
+	// v1 and v2 predate negotiation. A new link can carry them immediately.
+	if maxV == 0 && version >= 3 {
+		return "", 0, fmt.Errorf("peer %q has not reported its relay version; relay ordinary mail first to confirm v%d support", name, version)
+	}
+	if maxV != 0 && version > maxV {
+		return "", 0, fmt.Errorf("peer %q reads up to relay v%d; upgrade pager on %q to send v%d mail", name, maxV, name, version)
 	}
 	return link, seq, nil
 }
@@ -294,7 +317,7 @@ func Rebind(ctx context.Context, st *store.Store, name, storeID string) (Peer, e
 			return err
 		}
 		if _, err := c.ExecContext(ctx,
-			"UPDATE peers SET store_id = ?, link_id = ?, out_seq = ? WHERE name = ?",
+			"UPDATE peers SET store_id = ?, link_id = ?, out_seq = ?, max_v = 0 WHERE name = ?",
 			storeID, link, n, name); err != nil {
 			return fmt.Errorf("rebind peer %q: %w", name, err)
 		}
@@ -383,7 +406,7 @@ func RelinkAll(ctx context.Context, c *sql.Conn) (string, error) {
 			return "", err
 		}
 		if _, err := c.ExecContext(ctx,
-			"UPDATE peers SET link_id = ?, out_seq = 0 WHERE name = ?", link, name); err != nil {
+			"UPDATE peers SET link_id = ?, out_seq = 0, max_v = 0 WHERE name = ?", link, name); err != nil {
 			return "", fmt.Errorf("re-link peer %q: %w", name, err)
 		}
 	}

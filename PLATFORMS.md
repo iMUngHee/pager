@@ -59,7 +59,16 @@
   gone 13 ms after its app was killed.
 - Windows: only the test suite has run it.
 
+## Peer relay versions (schema 7)
+
+- Linux, 2026-12-24: schema 6 upgrade, relay results and sequence rollback
+  passed under `make check`. With a scratch store and a simulated v1 result,
+  the CLI refused an extended event and sent the next basic message at seq 2.
+- Windows amd64 and macOS arm64: cross-vet only.
+
 ## Pending checks
+
+- macOS and Windows: run the schema 7 upgrade and relay version tests natively.
 
 - macOS and Windows: `make hooks` followed by a push. The hook needs `sh` and
   `make`, and the Makefile bash.

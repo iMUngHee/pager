@@ -1,6 +1,8 @@
 package peers
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -163,5 +165,48 @@ func TestRebindRefusals(t *testing.T) {
 	peers, err := List(t.Context(), st)
 	if err != nil || len(peers) != 1 || peers[0].LinkID != before.LinkID || peers[0].StoreID != before.StoreID {
 		t.Errorf("peers after refused rebinds = %+v, %v; want vm unchanged", peers, err)
+	}
+}
+
+func TestNextSeqNeedsConfirmationForV3(t *testing.T) {
+	st, _ := storetest.Open(t)
+	peer := mustAdd(t, st, "vm")
+	res, err := st.DB().Exec(`INSERT INTO messages(alias, body, hop, origin, created_at, dst_peer, dst_link, dst_seq)
+		VALUES ('kipa@vm', 'hello', 0, 'human', ?, 'vm', ?, 1)`, st.Now(), peer.LinkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		maxV  int
+		allow bool
+	}{{0, false}, {2, false}, {3, true}, {4, true}} {
+		if tc.maxV != 0 {
+			if err := st.WriteTx(t.Context(), func(ctx context.Context, c *sql.Conn) error {
+				return RememberVersion(ctx, c, "vm", peer.LinkID, 1, id, tc.maxV)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := st.WriteTx(t.Context(), func(ctx context.Context, c *sql.Conn) error {
+			_, _, err := NextSeq(ctx, c, "vm", 3)
+			return err
+		})
+		if (err == nil) != tc.allow || err != nil && !strings.Contains(err.Error(), "vm") {
+			t.Fatalf("max_v=%d: %v", tc.maxV, err)
+		}
+	}
+	if _, err := st.DB().Exec("UPDATE messages SET relayed_at=? WHERE id=?", st.Now(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RotateStoreID(t.Context(), st); err != nil {
+		t.Fatal(err)
+	}
+	var maxV int
+	if err := st.QueryRowContext(t.Context(), "SELECT max_v FROM peers WHERE name='vm'").Scan(&maxV); err != nil || maxV != 0 {
+		t.Fatalf("after rotation: max_v=%d, err=%v", maxV, err)
 	}
 }

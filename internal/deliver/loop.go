@@ -129,9 +129,14 @@ func checkBreaker(ctx context.Context, c *sql.Conn, now int64, req SendRequest, 
 	return fmt.Sprintf("repeated exchange with both peers reporting idle and unchanged progress for %s; mail is stored; automatic wake paused (read it normally or resume with real work/new information)", time.Duration(now-since)*time.Millisecond), nil
 }
 
-// IsPagerMetadata reports whether metadata needs the semantic relay extension.
-func (m Metadata) IsPagerMetadata() bool {
-	return m.Task != "" || m.EventID != "" || m.Progress != "" || (m.Kind != "" && m.Kind != "update") || (m.Activity != "" && m.Activity != "unknown")
+// RelayVersion is the lowest version that preserves this message on the wire.
+// Admission and encoding must agree, or one unreadable row can block a link.
+func (m Metadata) RelayVersion(hop int) int {
+	if hop > 3 || m.Task != "" || m.EventID != "" || m.Progress != "" ||
+		(m.Kind != "" && m.Kind != "update") || (m.Activity != "" && m.Activity != "unknown") {
+		return 2
+	}
+	return 1
 }
 
 // PauseSummary is shared by send receipts and mailbox displays.

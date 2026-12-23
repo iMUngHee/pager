@@ -1432,3 +1432,118 @@ func TestRelayInDoesNotPokeAPerson(t *testing.T) {
 		t.Errorf("a wake was attempted for a person: %s", diag.String())
 	}
 }
+
+func TestAckLearnsPeerVersionBeforeAllocatingMoreMail(t *testing.T) {
+	a, b := pair(t)
+	session(t, b, "receiver", "kipa")
+	req := deliver.SendRequest{Alias: "kipa@vm", Peer: "vm", Human: true, Body: "release", Metadata: deliver.Metadata{EventID: "first"}}
+	first, err := deliver.Send(t.Context(), a.st, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire Record
+	if err := json.Unmarshal(out(t, a), &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.V != 2 {
+		t.Fatalf("event version = %d", wire.V)
+	}
+	// An older receiver's refusal leaves this row pending.
+	r := Result{V: 1, Kind: kindResult, Store: b.id, Link: wire.Link, OriginID: first.ID, Status: StatusRefused, MaxV: 1}
+	if ack(t, a, encode(t, r)) != 0 {
+		t.Fatal("refused result failed")
+	}
+	if got, err := deliver.Send(t.Context(), a.st, req); err != nil || !got.Existing || got.ID != first.ID {
+		t.Fatalf("retry: %+v, %v", got, err)
+	}
+	req.EventID = "second"
+	if _, err := deliver.Send(t.Context(), a.st, req); err == nil || !strings.Contains(err.Error(), "vm") || !strings.Contains(err.Error(), "upgrade") {
+		t.Fatalf("send to v1 peer: %v", err)
+	}
+	sendRemote(t, a, "", "kipa", "plain")
+	if n := count(t, a, "SELECT out_seq FROM peers WHERE name='vm'"); n != 2 {
+		t.Fatalf("sequence = %d, want 2", n)
+	}
+	rs, code := in(t, b, "mac", out(t, a))
+	if code != 0 || len(rs) != 2 || rs[1].Link.Seq != 2 {
+		t.Fatalf("after upgrade: %+v, exit %d", rs, code)
+	}
+	if ack(t, a, append(encode(t, rs[0]), encode(t, rs[1])...)) != 0 {
+		t.Fatal("upgrade ack failed")
+	}
+	if ack(t, a, encode(t, r)) != 0 {
+		t.Fatal("late refusal failed")
+	}
+	if _, err := deliver.Send(t.Context(), a.st, req); err != nil {
+		t.Fatalf("upgraded peer: %v", err)
+	}
+}
+
+func TestPeerVersionBelongsToTheCurrentLink(t *testing.T) {
+	a, b := pair(t)
+	session(t, b, "receiver", "kipa")
+	sendRemote(t, a, "", "kipa", "first")
+	rs, _ := in(t, b, "mac", out(t, a))
+	r := rs[0]
+	r.MaxV = 1
+	if ack(t, a, encode(t, r)) != 0 {
+		t.Fatal("ack failed")
+	}
+	req := deliver.SendRequest{Alias: "kipa@vm", Peer: "vm", Human: true, Body: "event", Metadata: deliver.Metadata{Task: "job"}}
+	if _, err := deliver.Send(t.Context(), a.st, req); err == nil {
+		t.Fatal("accepted v2 on a known v1 link")
+	}
+	if _, err := peers.Rebind(t.Context(), a.st, "vm", b.id); err != nil {
+		t.Fatal(err)
+	}
+	if ack(t, a, encode(t, r)) != 0 {
+		t.Fatal("old ack failed")
+	}
+	if _, err := deliver.Send(t.Context(), a.st, req); err != nil {
+		t.Fatalf("fresh link: %v", err)
+	}
+}
+
+func TestAckOnlyLearnsFromAnOutstandingRecord(t *testing.T) {
+	a, b := pair(t)
+	session(t, b, "receiver", "kipa")
+	sendRemote(t, a, "", "kipa", "first")
+	rs, _ := in(t, b, "mac", out(t, a))
+	r := rs[0]
+	r.Status = StatusDeferred
+	r.MaxV = 3
+	if ack(t, a, encode(t, r)) != 0 {
+		t.Fatal("deferred ack failed")
+	}
+	changed := r
+	changed.MaxV = 1
+	for _, alter := range []func(*Result){
+		func(x *Result) { x.Link.Store = b.id },
+		func(x *Result) { x.Link.ID += "old" },
+		func(x *Result) { x.Link.Seq++ },
+		func(x *Result) { x.OriginID++ },
+		func(x *Result) { x.Status = "unknown" },
+		func(x *Result) { x.MaxV = 0 },
+		func(x *Result) { x.MaxV = -1 },
+		func(x *Result) { x.V = 2 },
+	} {
+		bad := changed
+		alter(&bad)
+		var diag bytes.Buffer
+		if err := Ack(t.Context(), a.st, "vm", bytes.NewReader(encode(t, bad)), &diag); err != nil {
+			t.Fatal(err)
+		}
+		if got := diag.String(); got != "acked 0, bounced 0, ignored 1\n" {
+			t.Fatalf("ack for %+v: %q", bad, got)
+		}
+		if got := count(t, a, "SELECT max_v FROM peers WHERE name='vm'"); got != 3 {
+			t.Fatalf("max_v = %d after %+v", got, bad)
+		}
+	}
+	if ack(t, a, encode(t, changed)) != 0 {
+		t.Fatal("downgrade ack failed")
+	}
+	if got := count(t, a, "SELECT max_v FROM peers WHERE name='vm'"); got != 1 {
+		t.Fatalf("max_v = %d after downgrade", got)
+	}
+}

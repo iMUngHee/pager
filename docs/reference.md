@@ -616,7 +616,18 @@ the receiver keeps, so no record can outgrow the line bound and block its link.
 it even when it is only added (a receiver that ignored it would act wrongly);
 purely descriptive fields may be added without a bump, and receivers ignore
 fields they do not know. A sender writes the lowest version that can express a
-record, so upgrading one side first does not stall the other.
+record.
+
+`relay ack` remembers the highest version the peer says it can read (`max_v`)
+from the latest matching result for pending mail, even a refusal. If the
+message needs a higher version, `pager send` names the peer to upgrade and
+leaves the queue and its sequence unchanged. After upgrading the peer, relay
+a basic message and apply its result to refresh the version.
+
+A fresh link, including one made by `peer rebind` or `relay new-id`, starts
+with the version unknown. It accepts v1 and v2 mail. A peer that has yet to
+report its version or has since downgraded can still refuse a queued record.
+That record and those behind it wait until the peer can read it.
 
 ### What crosses, and what is capped
 
@@ -957,5 +968,6 @@ legacy file; pager cannot safely separate its records by original database.
 For full custom-DB history, include that legacy archive, the new per-DB archive
 and `pager export` with the same `PAGER_DB`. Legacy history may contain records
 from other databases. Upgrade every writer before relying on this separation.
-Schema 6 cannot be opened by older binaries; restart running MCP servers after
-upgrading. No live database downgrade is provided.
+Schema 7 adds the peer's relay version. Older binaries cannot open the
+upgraded store. Upgrade all local clients and restart running MCP servers.
+No live database downgrade is provided.

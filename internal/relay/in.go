@@ -266,7 +266,7 @@ func importOne(ctx context.Context, st *store.Store, peer string, rec Record) (R
 		if metaErr != nil {
 			return reject(metaErr.Error())
 		}
-		if rec.V == 1 && (rec.Hop > 3 || rec.Metadata.IsPagerMetadata()) {
+		if rec.V < meta.RelayVersion(rec.Hop) {
 			return reject("extended event metadata or hop depth requires protocol v2")
 		}
 		label := display.Label(rec.Label)
