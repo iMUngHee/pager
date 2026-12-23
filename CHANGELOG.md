@@ -20,8 +20,8 @@ the history's natural stages. The MCP server reported `0.1.0` throughout.
 
 ## 0.9.1 — 2026-12-24
 
-pager waits for less: a reader no longer queues behind a writer, and a Codex
-daemon that does not answer no longer holds up a prompt or a send.
+pager waits for less: a reader no longer queues behind a writer, and the Codex
+daemon is asked only when its answer can matter.
 
 Times below were measured on Linux with a store of 5769 messages and 771
 sessions.
@@ -44,7 +44,8 @@ sessions.
   for one second; that hook now takes 3 ms. (e0ccee6)
 - Sending to a local name asked the Codex daemon even when the answer could not
   change anything, with the same one-second wait. It is now asked only when a
-  name fragment matches a session that has gone quiet. (299fec6, 2d376f3)
+  name fragment matches a session that has gone quiet; that send can still wait
+  the second. (299fec6, 2d376f3)
 - A name fragment matching two sessions last heard from at the same moment could
   reach one of them instead of being refused as ambiguous. (30f9ba3)
 

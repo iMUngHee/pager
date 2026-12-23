@@ -1,12 +1,28 @@
 #!/bin/sh
-# Enabled by `make hooks`. Runs the full gate on the checkout being pushed.
+# Enabled by `make hooks`. Runs the full gate on this checkout, and refuses to
+# push any commit but the one checked out here, which the gate would not see.
 
 # git sets these for a hook, and they would point any git command a check runs
 # at this repository.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
 
-if ! git diff --quiet HEAD --; then
+head=$(git rev-parse HEAD) || exit 1
+check=
+while read -r ref sha _; do
+	case $sha in
+	*[!0]*) ;;
+	*) continue ;; # a deletion sends no commit
+	esac
+	# An annotated tag is its own object; the commit under it is what counts.
+	if [ "$(git rev-parse "$sha^{commit}")" != "$head" ]; then
+		echo "pre-push: $ref is not the commit checked out here, so the gate cannot check it — push it from its own checkout" >&2
+		exit 1
+	fi
+	check=yes
+done
+[ -n "$check" ] || exit 0
+
+if [ -n "$(git status --porcelain)" ]; then
 	echo "pre-push: uncommitted changes are present; the gate checks them, not only what is pushed" >&2
 fi
-# stdin lists the refs being pushed; tests must not read it.
 exec make --no-print-directory check </dev/null

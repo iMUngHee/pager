@@ -16,6 +16,10 @@ make check       # before handing over: also other systems and every test
 make fmt         # fix formatting
 ```
 
+The hook checks the commit that is checked out and refuses to push another one, so
+push a branch from its own checkout. A checkout older than the hook has no file to
+run and pushes unchecked.
+
 The tests need a C toolchain on Linux, for the race detector. The first
 staticcheck run downloads it.
 

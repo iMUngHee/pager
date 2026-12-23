@@ -138,7 +138,7 @@ package once something else needs it too, as with `internal/codex`.
 - **The schema only grows.** An MCP server started before an upgrade keeps
   running its old statements on the migrated file. A binary refuses to open a
   store newer than itself.
-- **An open that has nothing to migrate takes no lock.** Every hook opens the
+- **An open that has nothing to migrate takes no write lock.** Every hook opens the
   store, and used to queue behind whichever session was writing (`store.migrate`).
 - **The Codex daemon is asked late.** It can take a second to answer, so a send
   asks only for a name fragment that matches a session gone quiet, and a hook

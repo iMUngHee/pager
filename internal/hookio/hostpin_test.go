@@ -25,6 +25,11 @@ func TestMain(m *testing.M) {
 	if os.Getenv("PAGER_CLIENT") == "" {
 		os.Setenv("PAGER_CLIENT", "none")
 	}
+	// Consuming mail clears a Codex session's queued pokes, which would start
+	// the developer's own codex.
+	if os.Getenv("PAGER_WAKE") == "" {
+		os.Setenv("PAGER_WAKE", "off")
+	}
 	// Claude Code exports AI_AGENT to every subprocess, so `go test` run from a
 	// Claude session would switch session titles on for every fixture. Tests
 	// that want it set it themselves.

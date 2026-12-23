@@ -172,7 +172,11 @@ var insertsMessage = regexp.MustCompile(`(?i)INSERT\s+(OR\s+\w+\s+)?INTO\s+messa
 func checkOneMessageInsert(files []file) []string {
 	var bad []string
 	for _, f := range production(files) {
-		if f.path != "internal/deliver/message.go" && insertsMessage.MatchString(f.src) {
+		allowed := 0
+		if f.path == "internal/deliver/message.go" {
+			allowed = 1
+		}
+		if len(insertsMessage.FindAllString(f.src, -1)) > allowed {
 			bad = append(bad, f.path+": a new message is written by deliver.insert alone — go through deliver.Send, Import or Bounce")
 		}
 	}
@@ -185,17 +189,40 @@ func checkWallClock(files []file) []string {
 		if f.dir == "internal/clock" || f.dir == "cmd/pager" {
 			continue
 		}
-		calls(f, func(sel *ast.SelectorExpr) {
-			if x, ok := sel.X.(*ast.Ident); ok && x.Name == "time" && sel.Sel.Name == "Now" {
-				bad = append(bad, f.line(sel.Pos())+": read the time from Store.Now, which a test can move")
+		// The package may be imported under another name, and Now may be passed
+		// along instead of called.
+		name := ""
+		for _, i := range f.ast.Imports {
+			if i.Path.Value == `"time"` {
+				if name = "time"; i.Name != nil {
+					name = i.Name.Name
+				}
 			}
+		}
+		ast.Inspect(f.ast, func(n ast.Node) bool {
+			var pos token.Pos
+			switch n := n.(type) {
+			case *ast.SelectorExpr:
+				if x, ok := n.X.(*ast.Ident); ok && x.Name == name && n.Sel.Name == "Now" {
+					pos = n.Pos()
+				}
+			case *ast.ImportSpec:
+				if name == "." && n.Path.Value == `"time"` {
+					pos = n.Pos()
+				}
+			}
+			if pos.IsValid() {
+				bad = append(bad, f.line(pos)+": read the time from Store.Now, which a test can move")
+			}
+			return true
 		})
 	}
 	return bad
 }
 
 // checkHostsPinned looks at the packages whose code can reach a live agent
-// session: whatever imports wake, or dispatch, which calls it.
+// session: whatever imports wake, or dispatch, which calls it. The tests of
+// wake itself need it on and stand in for the hosts instead.
 func checkHostsPinned(files []file) []string {
 	reaches, pinned := map[string]bool{}, map[string]bool{}
 	for _, f := range files {
@@ -203,13 +230,17 @@ func checkHostsPinned(files []file) []string {
 			continue
 		}
 		if f.test {
-			pinned[f.dir] = pinned[f.dir] || f.ast.Scope.Lookup("TestMain") != nil
+			for _, d := range f.ast.Decls {
+				if fn, ok := d.(*ast.FuncDecl); ok && fn.Name.Name == "TestMain" {
+					pinned[f.dir] = turnsWakeOff(fn)
+				}
+			}
 			continue
 		}
 		found := imports(f)
 		_, wakes := found["internal/wake"]
 		_, sends := found["internal/dispatch"]
-		reaches[f.dir] = reaches[f.dir] || wakes || sends || f.dir == "internal/wake"
+		reaches[f.dir] = reaches[f.dir] || wakes || sends
 	}
 	var bad []string
 	for dir, yes := range reaches {
@@ -218,6 +249,23 @@ func checkHostsPinned(files []file) []string {
 		}
 	}
 	return bad
+}
+
+func turnsWakeOff(fn *ast.FuncDecl) bool {
+	off := false
+	ast.Inspect(fn, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
+		if !ok || len(c.Args) != 2 {
+			return true
+		}
+		sel, isSel := c.Fun.(*ast.SelectorExpr)
+		key, isKey := c.Args[0].(*ast.BasicLit)
+		value, isValue := c.Args[1].(*ast.BasicLit)
+		off = off || isSel && isKey && isValue && sel.Sel.Name == "Setenv" &&
+			key.Value == `"PAGER_WAKE"` && value.Value == `"off"`
+		return true
+	})
+	return off
 }
 
 var workArtifact = regexp.MustCompile(`\.agents/(plans|tasks|worktrees|current)`)
