@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -201,70 +200,22 @@ func TestNewStartupDiscardsAbandonedCredit(t *testing.T) {
 	}
 }
 
-func TestStartupCreditIsIsolatedAndConsumedAtomically(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "msg.db")
-	if _, err := startupDeliveryCredit(path, "s1", true); err != nil {
-		t.Fatal(err)
-	}
-	for _, pair := range [][2]string{{path, "s2"}, {path + ".other", "s1"}} {
-		if got, err := startupDeliveryCredit(pair[0], pair[1], false); got || err != nil {
-			t.Fatalf("another store/session consumed credit: got=%v err=%v", got, err)
-		}
-	}
-	// How the calls interleave differs from run to run, so they race many times.
-	for round := range 50 {
-		if round > 0 {
-			if _, err := startupDeliveryCredit(path, "s1", true); err != nil {
-				t.Fatal(err)
-			}
-		}
-		var taken atomic.Int32
-		var workers sync.WaitGroup
-		for range 16 {
-			workers.Go(func() {
-				got, err := startupDeliveryCredit(path, "s1", false)
-				if err != nil {
-					t.Error(err)
-				}
-				if got {
-					taken.Add(1)
-				}
-			})
-		}
-		workers.Wait()
-		if n := taken.Load(); n != 1 {
-			t.Fatalf("round %d: credit consumed %d times, want exactly once", round, n)
-		}
-	}
-	if left, err := filepath.Glob(path + ".startup-*"); err != nil || len(left) != 0 {
-		t.Fatalf("consuming the credit left sidecars behind: %v %v", left, err)
-	}
-}
-
 func TestStartupCreditFailureLeavesMailUnread(t *testing.T) {
 	detectionOff(t)
 	st := newEnv(t)
 	seedInbox(t, st, "s1", "codex", "inbox")
 	queue(t, st, "inbox", "sender", "first mail")
 	run(t, EventSessionStart, sessionStartPayload("s1"))
-	path := os.Getenv("PAGER_DB")
-	markers, err := filepath.Glob(path + ".startup-*")
-	if err != nil || len(markers) != 1 {
-		t.Fatalf("startup marker: %v %v", markers, err)
-	}
-	// A non-empty directory cannot be replaced or removed as a credit file.
-	if err := os.Remove(markers[0]); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(markers[0], 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(markers[0], "held"), nil, 0o600); err != nil {
-		t.Fatal(err)
+	// From here the store refuses to record or to take a credit.
+	for _, op := range []string{"INSERT", "DELETE"} {
+		if _, err := st.DB().ExecContext(t.Context(), fmt.Sprintf(
+			"CREATE TRIGGER refuse_%[1]s BEFORE %[1]s ON meta BEGIN SELECT RAISE(ABORT, 'refused'); END", op)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	poke := codexPayload("s1", wake.PokeBody("inbox", "sender", "claude"))
 	if got := run(t, EventUserPromptSubmit, poke); strings.Contains(got, `"decision":"block"`) {
-		t.Fatalf("an unreadable startup credit blocked its wake: %s", got)
+		t.Fatalf("a startup credit that cannot be taken blocked its wake: %s", got)
 	}
 	id := queue(t, st, "inbox", "sender", "second mail")
 	if got := run(t, EventSessionStart, sessionStartPayload("s1")); !strings.Contains(got, "second mail") {

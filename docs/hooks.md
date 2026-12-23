@@ -71,21 +71,18 @@ unchanged exchange; missing activity is unknown and never a reason to pause.
 ## Codex startup deliveries
 
 Codex runs SessionStart before UserPromptSubmit in a newly loaded turn. When
-SessionStart delivers mail, pager records one startup-delivery credit in an
-empty sidecar beside the selected database (`<db>.startup-<session hash>`).
-The following prompt atomically takes it, by renaming it to a name only that
-hook knows and then removing that (on macOS, concurrent removals of one path
-can all report success; a rename succeeds once), so that turn can reach the
-model even though its mail has already been confirmed. A genuine prompt consumes the
-credit too; a new SessionStart discards an abandoned one. Later consumed pokes
-still block. If the credit cannot be stored, startup mail is left unconfirmed
-for retry rather than letting the following wake discard it; the mail can be
-delivered again after its lease expires. The transient
-sidecar holds no message content and changes neither the store schema nor the
-relay protocol. Older binaries ignore it. A crash before the next prompt may
-leave a sidecar until that session starts again, and a hook killed between
-that rename and the removal leaves `<db>.startup-<session hash>.taken-<random>`;
-removing either is safe when the session is not running.
+SessionStart delivers mail, pager records one startup-delivery credit for that
+session in the store. The following prompt takes it, and only one hook can, so
+that turn can reach the model even though its mail has already been confirmed. A
+genuine prompt consumes the credit too; a new SessionStart discards an abandoned
+one. Later consumed pokes still block. If the credit cannot be stored, startup
+mail is left unconfirmed for retry rather than letting the following wake discard
+it; the mail can be delivered again after its lease expires.
+
+The credit is a row in the existing `meta` table, holds no message content and
+changes neither the store schema nor the relay protocol. Until 0.9.2 it was an
+empty file beside the database (`<db>.startup-<session hash>`, or the same with
+`.taken-<random>`). A file left from then is ignored and can be removed.
 
 Check this sequence against a real Codex host and an isolated local model:
 
@@ -96,7 +93,7 @@ python scripts/codex-loop-smoke.py --startup-wake-only --pager /path/to/pager --
 The fixture registers both startup and prompt hooks, queues a wake before the
 first model turn, and checks that the model sees the startup mail and replies.
 This path was run on Linux with Codex 0.167.0; native macOS/Windows runs remain
-pending. The Go credit implementation uses portable filesystem operations.
+pending.
 
 ## Input fields
 

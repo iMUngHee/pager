@@ -49,9 +49,9 @@ Each rule ends with what enforces it, or why nothing does.
 - No host is asked and nothing is printed while a write transaction is open.
   SQLite allows one writer, and every session shares the file.
   [unchecked: the call can be several functions away from the transaction]
-- Opening a current store and finding there is nothing to prune take no write
-  lock. Hooks do both on every run.
-  [check: TestOpeningACurrentDatabaseNeedsNoWriteLock, TestAClosedPruneGateNeedsNoWriteLock]
+- What a hook asks on every run and is mostly answered no takes no write lock:
+  whether to migrate, to prune, or to take a startup credit.
+  [check: TestOpeningACurrentDatabaseNeedsNoWriteLock, TestAClosedPruneGateNeedsNoWriteLock, TestAnAbsentStartupCreditNeedsNoWriteLock]
 - A released migration is never edited, and a new one never drops or renames a
   table or a column. Old binaries keep running on the new schema.
   [check: TestMigrationsAreAppendOnly, TestMigrationsAreAdditive]

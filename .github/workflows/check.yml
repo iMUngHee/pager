@@ -32,4 +32,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      # The restored build cache remembers passed tests as well; a run here has to
+      # run them, or a repeat proves nothing about a race.
       - run: make check
+        env:
+          GOFLAGS: -count=1

@@ -16,11 +16,7 @@ package hookio
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -139,7 +135,7 @@ func Run(ctx context.Context, event string, stdin io.Reader, stdout io.Writer) {
 	if event == EventSessionStart || event == EventUserPromptSubmit {
 		if tool, err := registry.ToolOf(ctx, st, in.SessionID); err == nil && tool == sessionref.Codex {
 			codexStartup = event == EventSessionStart
-			startupMail, creditErr = startupDeliveryCredit(path, in.SessionID, false)
+			startupMail, creditErr = st.TakeStartupCredit(ctx, in.SessionID)
 		}
 	}
 
@@ -181,7 +177,7 @@ func Run(ctx context.Context, event string, stdin io.Reader, stdout io.Writer) {
 	}
 	if text.token != "" {
 		if codexStartup {
-			if _, err := startupDeliveryCredit(path, in.SessionID, true); err != nil {
+			if err := st.GrantStartupCredit(ctx, in.SessionID); err != nil {
 				// Without the credit, confirming would let the next prompt block
 				// this delivery. Keep it unread; its lease can be retried instead.
 				return
@@ -196,56 +192,6 @@ func Run(ctx context.Context, event string, stdin io.Reader, stdout io.Writer) {
 
 	// Housekeeping rides along on whichever hook wins the gate.
 	_, _ = st.PruneOpportunistic(ctx, store.DefaultRetention)
-}
-
-// startupDeliveryCredit records or atomically consumes one startup delivery.
-// The empty sidecar is isolated by database and exact session, so this
-// transient handshake needs no store migration and holds no message content.
-//
-// Consuming renames the sidecar to a name only this call knows, then removes
-// that. os.Remove alone is not an atomic take: on macOS (APFS) concurrent
-// unlinks of one path can each report success. The removal that follows the
-// rename races nobody, and only the call whose name still holds the file can
-// remove it, so at most one call takes the credit. On Windows several renames
-// that began together can each report success while the file ends up with the
-// last one; the others find nothing to remove, which means it was taken. A
-// rename that meets the removal itself is refused there until the file is gone,
-// so a refusal is asked again for a moment before it counts as a failure. What
-// cannot be removed is put back, so it stays in the way of the next startup's
-// credit as before.
-func startupDeliveryCredit(path, session string, remember bool) (bool, error) {
-	marker := fmt.Sprintf("%s.startup-%x", path, sha256.Sum256([]byte(session)))
-	if !remember {
-		claim := marker + ".taken-" + rand.Text()
-		err := os.Rename(marker, claim)
-		for range 20 {
-			if err == nil || errors.Is(err, os.ErrNotExist) {
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
-			err = os.Rename(marker, claim)
-		}
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		err = os.Remove(claim)
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		if err != nil {
-			_ = os.Rename(claim, marker)
-			return false, err
-		}
-		return true, nil
-	}
-	f, err := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return false, err
-	}
-	return true, f.Close()
 }
 
 type injection struct {
