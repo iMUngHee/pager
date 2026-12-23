@@ -486,6 +486,7 @@ type pagerProc struct {
 	stdout, stderr bytes.Buffer
 	done           chan error
 	exited         bool
+	took           time.Duration // from start to exit; read it after result
 }
 
 func startPager(t *testing.T, db string, args ...string) *pagerProc {
@@ -502,7 +503,12 @@ func startPager(t *testing.T, db string, args ...string) *pagerProc {
 	if err := p.cmd.Start(); err != nil {
 		t.Fatalf("start pager %s: %v", strings.Join(args, " "), err)
 	}
-	go func() { p.done <- p.cmd.Wait() }()
+	start := time.Now()
+	go func() {
+		err := p.cmd.Wait()
+		p.took = time.Since(start)
+		p.done <- err
+	}()
 	t.Cleanup(func() {
 		if !p.exited {
 			_ = p.cmd.Process.Kill()
@@ -546,70 +552,63 @@ func (p *pagerProc) running(t *testing.T) {
 
 // TestRelayWaitProcess runs relay wait the way a transport does: as a process
 // of its own, with stdin held open for as long as it wants the answer.
+//
+// Every case needs its process to have waited a while, and a race build takes a
+// second to exit, so the processes run side by side: all start, all are told to
+// end, and then each is looked at.
 func TestRelayWaitProcess(t *testing.T) {
-	wait := []string{"relay", "wait", "--peer", "vm"}
-
-	t.Run("mail sent by another process gives ready", func(t *testing.T) {
-		a, _ := relayPair(t)
-		on(t, a)
-		p := startPager(t, a, wait...)
-		time.Sleep(1500 * time.Millisecond)
-		p.running(t)
-		mustRun(t, "send", "--session", "sa", "kipa@vm", "while you wait")
-		got, code := p.result(t, 3*time.Second)
-		if code != 0 || got != "ready\n" {
-			t.Fatalf("stdout %q, exit %d; want \"ready\\n\", exit 0; stderr:\n%s", got, code, p.stderr.String())
-		}
-	})
-
-	t.Run("stdin closed ends it quietly", func(t *testing.T) {
-		a, _ := relayPair(t)
-		on(t, a)
-		p := startPager(t, a, wait...)
-		time.Sleep(500 * time.Millisecond)
-		p.running(t)
-		p.stdin.Close()
-		got, code := p.result(t, 2*time.Second)
-		if code != 0 || got != "" {
-			t.Fatalf("stdout %q, exit %d; want none, exit 0; stderr:\n%s", got, code, p.stderr.String())
-		}
-	})
-
-	t.Run("timeout 1s gives timeout", func(t *testing.T) {
-		a, _ := relayPair(t)
-		on(t, a)
-		start := time.Now()
-		p := startPager(t, a, append(wait, "--timeout", "1s")...)
-		got, code := p.result(t, 3*time.Second)
-		if code != 0 || got != "timeout\n" {
-			t.Fatalf("stdout %q, exit %d; want \"timeout\\n\", exit 0; stderr:\n%s", got, code, p.stderr.String())
-		}
-		if took := time.Since(start); took < time.Second {
-			t.Errorf("timeout after %v, before the 1s asked for", took)
-		}
-	})
-
+	type waiter struct {
+		name string
+		args []string
+		end  func(t *testing.T, db string, p *pagerProc) // nil when it ends by itself
+		want string
+		db   string
+		p    *pagerProc
+	}
+	cases := []*waiter{
+		{name: "mail sent by another process gives ready", want: "ready\n", end: func(t *testing.T, db string, _ *pagerProc) {
+			on(t, db)
+			mustRun(t, "send", "--session", "sa", "kipa@vm", "while you wait")
+		}},
+		{name: "stdin closed ends it quietly", end: func(_ *testing.T, _ string, p *pagerProc) { p.stdin.Close() }},
+		{name: "timeout 1s gives timeout", want: "timeout\n", args: []string{"--timeout", "1s"}},
+	}
 	// Windows has no signal to send a process; there stdin is how a transport
 	// stops it, which the case above covers.
 	if runtime.GOOS != "windows" {
 		for _, sig := range []os.Signal{syscall.SIGTERM, os.Interrupt} {
-			t.Run(sig.String()+" ends it quietly", func(t *testing.T) {
-				a, _ := relayPair(t)
-				on(t, a)
-				p := startPager(t, a, wait...)
-				// Time for the handler to be in place; before it, the signal
-				// would kill the process and the exit would not be 0.
-				time.Sleep(time.Second)
-				p.running(t)
+			cases = append(cases, &waiter{name: sig.String() + " ends it quietly", end: func(t *testing.T, _ string, p *pagerProc) {
 				if err := p.cmd.Process.Signal(sig); err != nil {
 					t.Fatalf("signal: %v", err)
 				}
-				got, code := p.result(t, 2*time.Second)
-				if code != 0 || got != "" {
-					t.Fatalf("stdout %q, exit %d; want none, exit 0; stderr:\n%s", got, code, p.stderr.String())
-				}
-			})
+			}})
 		}
+	}
+
+	for _, c := range cases {
+		c.db, _ = relayPair(t)
+		c.p = startPager(t, c.db, append([]string{"relay", "wait", "--peer", "vm"}, c.args...)...)
+	}
+	// Past the first tick, and time for the signal handlers to be in place;
+	// before that, a signal would kill the process and the exit would not be 0.
+	time.Sleep(1500 * time.Millisecond)
+	for _, c := range cases {
+		if c.end != nil {
+			c.p.running(t)
+			c.end(t, c.db, c.p)
+		}
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, code := c.p.result(t, 3*time.Second)
+			if code != 0 || got != c.want {
+				t.Fatalf("stdout %q, exit %d; want %q, exit 0; stderr:\n%s", got, code, c.want, c.p.stderr.String())
+			}
+			if c.end == nil && (c.p.took < time.Second || c.p.took > 3*time.Second) {
+				t.Errorf("timeout after %v, want it soon after the 1s asked for", c.p.took)
+			}
+		})
 	}
 }
 
