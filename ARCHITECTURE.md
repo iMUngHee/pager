@@ -140,9 +140,14 @@ package once something else needs it too, as with `internal/codex`.
   store newer than itself.
 - **An open that has nothing to migrate takes no write lock.** Every hook opens the
   store, and used to queue behind whichever session was writing (`store.migrate`).
-- **The Codex daemon is asked late.** It can take a second to answer, so a send
-  asks only for a name fragment that matches a session gone quiet, and a hook
-  asks nothing once the orphan hint is spent.
+- **The Codex daemon is asked late, and not for long.** One that hangs costs its
+  caller the whole time limit, so a send asks only for a name fragment that
+  matches a session gone quiet, and a hook asks nothing once the orphan hint is
+  spent. The limit is 250 ms; a daemon with two loaded threads answered 200
+  requests in at most 1.6 ms (`codex.observeTimeout`).
+- **A read that takes several queries uses `Store.ReadTx`.** It sees one state of
+  the store, as under the write lock, without waiting for whoever holds it. It
+  hands out a `Querier`, so nothing can be written through it.
 - **Every candidate is judged at one time.** `ResolveTarget`, `Roster` and
   `OrphanAliases` read the clock once, so two sessions with the same heartbeat
   cannot fall on different sides of the staleness limit.
@@ -159,9 +164,6 @@ package once something else needs it too, as with `internal/codex`.
   themselves up through them.
 - `store` renews aliases in `RecordSession`, so two packages know what an alias
   heartbeat means.
-- `relay.Out` only reads, but takes the write lock to see one state of the
-  store. A deferred transaction would give it the same view without the lock;
-  nothing measured says that it matters yet.
 
 ## Open decisions
 
@@ -173,8 +175,3 @@ have not been tried. Proposal: verify those two, then prefer the socket and fall
 back to stdio when it cannot be reached; keep the recheck under the lock, and
 never resend after a write whose answer was lost. `codex.transport` already
 separates the conversation from what carries it.
-
-**CI.** The gate runs in a clone that enabled the hook and nowhere else, and only
-on that clone's system; the other systems are vetted, not run
-([PLATFORMS.md](PLATFORMS.md) lists what is pending). Proposal: a workflow that
-runs `make check` on Linux, macOS and Windows.

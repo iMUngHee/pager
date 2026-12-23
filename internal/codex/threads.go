@@ -14,12 +14,17 @@ import (
 	"github.com/coder/websocket"
 )
 
+// observeTimeout bounds one look at the daemon, which a person waits for. A
+// daemon that is well answers in about a millisecond; one that has not after
+// this is taken not to know, which every caller has to allow for anyway.
+const observeTimeout = 250 * time.Millisecond
+
 // ThreadStates observes loaded threads on the existing managed daemon.
 // It never starts a server or loads a thread. Missing entries are unknown;
 // an error can accompany useful partial observations.
 func ThreadStates(ctx context.Context) (map[string]string, error) {
 	states := make(map[string]string)
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	ctx, cancel := context.WithTimeout(ctx, observeTimeout)
 	defer cancel()
 	home, err := Home()
 	if err != nil {

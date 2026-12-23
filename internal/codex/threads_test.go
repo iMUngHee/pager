@@ -319,7 +319,7 @@ func TestCodexPresenceOwnBudget(t *testing.T) {
 	serveCodexPresence(t, func(codexTestRequest) any { return nil })
 	start := time.Now()
 	states, err := ThreadStates(t.Context())
-	if !errors.Is(err, context.DeadlineExceeded) || len(states) != 0 || time.Since(start) > 2500*time.Millisecond {
+	if !errors.Is(err, context.DeadlineExceeded) || len(states) != 0 || time.Since(start) > 750*time.Millisecond {
 		t.Fatalf("states=%v err=%v elapsed=%v", states, err, time.Since(start))
 	}
 }
