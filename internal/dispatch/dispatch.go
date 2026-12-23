@@ -82,26 +82,26 @@ func send(ctx context.Context, st *store.Store, req Request, on hosts) (Result, 
 		return Result{}, err
 	}
 
+	label, err := senderLabel(ctx, st, req)
+	if err != nil {
+		return Result{}, err
+	}
+	msg := deliver.SendRequest{
+		Metadata: req.Metadata, Body: req.Body, Sender: req.Sender, Label: label,
+		Human: req.Human, Automation: req.Automation, ExpectSession: req.ExpectSession,
+	}
+
 	if addr.Remote() {
-		label, err := senderLabel(ctx, st, req)
+		msg.Alias, msg.Peer = addr.Ref+"@"+addr.Peer, addr.Peer
+		sent, err := deliver.Send(ctx, st, msg)
 		if err != nil {
 			return Result{}, err
 		}
-		address := addr.Ref + "@" + addr.Peer
-		sent, err := deliver.Send(ctx, st, deliver.SendRequest{
-			Metadata: req.Metadata,
-			Alias:    address, Peer: addr.Peer, Body: req.Body, Sender: req.Sender, Label: label, Human: req.Human, Automation: req.Automation,
-			ExpectSession: req.ExpectSession,
-		})
-		if err != nil {
-			return Result{}, err
-		}
+		note := "queued for peer " + addr.Peer + "; it leaves when the relay next runs"
 		if sent.Existing {
-			return Result{Sent: sent, Address: address, Lines: []string{"note: event retry kept its original message ID and relay status"}}, nil
+			note = "note: event retry kept its original message ID and relay status"
 		}
-		return Result{Sent: sent, Address: address, Lines: []string{
-			"queued for peer " + addr.Peer + "; it leaves when the relay next runs",
-		}}, nil
+		return Result{Sent: sent, Address: msg.Alias, Lines: []string{note}}, nil
 	}
 
 	var found registry.Target
@@ -113,16 +113,8 @@ func send(ctx context.Context, st *store.Store, req Request, on hosts) (Result, 
 	if err != nil {
 		return Result{}, err
 	}
-	label, err := senderLabel(ctx, st, req)
-	if err != nil {
-		return Result{}, err
-	}
-
-	sent, err := deliver.Send(ctx, st, deliver.SendRequest{
-		Metadata: req.Metadata,
-		Alias:    found.Alias, Body: req.Body, Sender: req.Sender, Label: label, Human: req.Human, Automation: req.Automation,
-		ExpectSession: req.ExpectSession,
-	})
+	msg.Alias = found.Alias
+	sent, err := deliver.Send(ctx, st, msg)
 	if err != nil {
 		return Result{}, err
 	}

@@ -1,0 +1,246 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/iMUngHee/pager/internal/deliver"
+	"github.com/iMUngHee/pager/internal/dispatch"
+	"github.com/iMUngHee/pager/internal/display"
+	"github.com/iMUngHee/pager/internal/presence"
+)
+
+// send leaves a message for another session, in this store or, addressed as
+// name@peer, in another one. The sequence itself — resolve, write, report on
+// who is behind the name — is dispatch.Send, shared with the MCP server.
+func send(args []string) error {
+	fs := flag.NewFlagSet("send", flag.ContinueOnError)
+	session := fs.String("session", "", "sending session id")
+	human := fs.Bool("human", false, "assert this send is operator-initiated, not agent-initiated")
+	automation := fs.String("automation", "", "local send-only automation name; no session registration")
+	label := fs.String("label", "", "how the recipient sees the sender")
+	task := fs.String("task", "", "optional cooperative task scope")
+	kind := fs.String("kind", "update", "update, result, failure, or release; important events bypass wake pauses")
+	activity := fs.String("activity", "unknown", "working, idle, or unknown; only affirm idle when no work is running")
+	progress := fs.String("progress", "", "real tool/test/artifact checkpoint, not a per-message counter")
+	event := fs.String("event", "", "stable event ID for retry idempotency")
+	expect := fs.String("expect-session", "", "send only if this session still holds the name; otherwise store nothing and exit 4")
+	asJSON := fs.Bool("json", false, "print the result as one JSON object")
+	if err := fs.Parse(permute(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() < 2 {
+		return errors.New("usage: pager send <target> <body>")
+	}
+	target, body := fs.Arg(0), strings.Join(fs.Args()[1:], " ")
+
+	ctx := context.Background()
+	st, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	var automationFlag, conflictingFlag, expectFlag bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "automation" {
+			automationFlag = true
+		}
+		if f.Name == "expect-session" {
+			expectFlag = true
+		}
+		if f.Name == "session" || f.Name == "human" || f.Name == "label" {
+			conflictingFlag = true
+		}
+	})
+	if expectFlag && *expect == "" {
+		return errors.New("--expect-session needs a session id; leave it out to send to whoever holds the name")
+	}
+	var sender string
+	if automationFlag {
+		if *automation == "" || conflictingFlag {
+			return errors.New("--automation needs a name and cannot be combined with --session, --human or --label")
+		}
+	} else {
+		ref, err := resolver(st).Resolve(ctx, *session)
+		if err != nil {
+			return err
+		}
+		if !ref.Attributed() && !*human {
+			return deliver.ErrUnattributed
+		}
+		sender = ref.SessionID
+	}
+
+	res, err := dispatch.Send(ctx, st, dispatch.Request{
+		Metadata: deliver.Metadata{Task: *task, Kind: *kind, Activity: *activity, Progress: *progress, EventID: *event},
+		Target:   target, Body: body, Sender: sender, Label: *label, Human: *human, Automation: *automation,
+		ExpectSession: *expect,
+	})
+	if res.Sent.ID != 0 { // stored, even if reporting on it failed
+		if *asJSON {
+			return errors.Join(printJSON(newSentJSON(res)), err)
+		}
+		fmt.Println(res.Head())
+		for _, line := range res.Lines {
+			fmt.Println(line)
+		}
+	}
+	return err
+}
+
+// list shows what is addressed to this session.
+func list(args []string) error {
+	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
+	session := fs.String("session", "", "session id to list for")
+	waiting := fs.Bool("waiting", false, "show only messages not delivered yet")
+	expired := fs.Bool("expired", false, "show only messages past the automatic delivery window")
+	asJSON := fs.Bool("json", false, "print whole messages as a JSON array")
+	if err := fs.Parse(permute(fs, args)); err != nil {
+		return err
+	}
+
+	ctx := context.Background()
+	st, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	id, err := resolveSession(ctx, st, *session)
+	if err != nil {
+		return err
+	}
+	messages, err := deliver.List(ctx, st, id, deliver.FilterFrom(*waiting, *expired), deliver.LimitsFromEnv())
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return printJSON(newListedJSON(messages))
+	}
+	if len(messages) == 0 {
+		fmt.Println("nothing here")
+		return nil
+	}
+
+	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tINBOX\tFROM\tSTATE\tBODY")
+	for _, m := range messages {
+		fmt.Fprintf(tw, "#%d\t%s\t%s\t%s\t%s\n", m.ID, display.Line(m.Alias), display.Label(m.Sender), m.State(), firstLine(m.Body))
+		if m.PauseReason != "" {
+			fmt.Fprintf(tw, "\t\t\t\t%s\n", deliver.PauseSummary(m.PauseReason))
+		}
+		// Under the BODY column, on a row with no id: a row pager did not write
+		// cannot look like this one.
+		if line := deliver.ProvenanceLine(m.SrcPeer, m.SrcFrom); line != "" {
+			fmt.Fprintf(tw, "\t\t\t\t%s\n", line)
+		}
+	}
+	return tw.Flush()
+}
+
+// read marks messages in this session's inbox as read.
+//
+// It is separate from ls so that looking never consumes mail: an app lists as
+// often as it likes and marks only what a person opened.
+func read(args []string) error {
+	fs := flag.NewFlagSet("read", flag.ContinueOnError)
+	session := fs.String("session", "", "session id whose inbox holds the messages")
+	if err := fs.Parse(permute(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() == 0 {
+		return errors.New("usage: pager read <id>... [--session <id>]")
+	}
+	ids := make([]int64, fs.NArg())
+	for i, arg := range fs.Args() {
+		id, err := strconv.ParseInt(strings.TrimPrefix(arg, "#"), 10, 64)
+		if err != nil || id < 1 {
+			return fmt.Errorf("%q is not a message id", arg)
+		}
+		ids[i] = id
+	}
+
+	ctx := context.Background()
+	st, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	owner, err := resolveSession(ctx, st, *session)
+	if err != nil {
+		return err
+	}
+	n, err := deliver.MarkRead(ctx, st, owner, ids)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%d message(s) marked as read\n", n)
+	if err := dispatch.ClearWakes(ctx, st, owner); err != nil {
+		fmt.Printf("note: pending wake cleanup was deferred (%v)\n", err)
+	}
+	return nil
+}
+
+// inbox shows every inbox with mail waiting in it, across the whole store.
+//
+// It resolves no session, and that is the point: `ls` answers "what is
+// addressed to me", this answers "who is waiting on mail right now". Nothing
+// did — List is scoped to one session, who counts nothing, and export dumps
+// delivered mail too — so a caller wanting the global picture had to run one
+// command per session, which is too expensive at the refresh rate a
+// notification needs. The tmux status badge in ~/.config read pager's SQLite
+// tables directly instead, which is a dependency on names this project is free
+// to change. These three columns are what replaces it.
+func inbox(args []string) error {
+	fs := flag.NewFlagSet("inbox", flag.ContinueOnError)
+	if err := fs.Parse(permute(fs, args)); err != nil {
+		return err
+	}
+	// Refused rather than ignored, on export's reasoning: silently listing
+	// everything in response to `pager inbox --live` would look like the flag
+	// worked.
+	if fs.NArg() > 0 {
+		return fmt.Errorf("inbox takes no arguments (got %q)", fs.Arg(0))
+	}
+
+	ctx := context.Background()
+	st, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	boxes, err := deliver.Inboxes(ctx, st)
+	if err != nil {
+		return err
+	}
+	if len(boxes) == 0 {
+		fmt.Println("nothing waiting")
+		return nil
+	}
+
+	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "INBOX\tWAITING\tHOST")
+	for _, b := range boxes {
+		fmt.Fprintf(tw, "%s\t%d\t%s\n", display.Line(b.Alias), b.Waiting,
+			presence.ObserveHost(ctx, presence.Session{HostPID: b.HostPid, HostStart: b.HostStart}).Host)
+	}
+	return tw.Flush()
+}
+
+func firstLine(body string) string {
+	lines := display.BodyLines(body)
+	line := display.Line(lines[0]) // a terminal acts on escapes; show them instead
+	if len(lines) > 1 {
+		return line + " …"
+	}
+	return line
+}
