@@ -53,13 +53,6 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 		if err := json.Unmarshal(line, &r); err != nil {
 			return exitf(2, "refused: malformed result: %v", err)
 		}
-		if r.Approval != nil {
-			switch r.Approval.Value {
-			case deliver.Approved, deliver.Declined, deliver.Late, deliver.Invalid, deliver.NotYours, deliver.Repeated, deliver.Unsigned, deliver.Unchecked:
-			default:
-				return exitf(2, "refused: unknown approval result")
-			}
-		}
 		results = append(results, r)
 	}
 
@@ -116,9 +109,15 @@ func Ack(ctx context.Context, st *store.Store, peer string, in io.Reader, diag i
 			var value deliver.State
 			var note string
 			if r.Approval != nil && r.Status != StatusRejected {
-				value = r.Approval.Value
-				if value == deliver.Unchecked {
-					note = cleanReason(r.Approval.Reason)
+				switch r.Approval.Value {
+				case deliver.Approved, deliver.Declined, deliver.Late, deliver.Invalid, deliver.NotYours, deliver.Repeated, deliver.Unsigned:
+					value = r.Approval.Value
+				case deliver.Unchecked:
+					value, note = deliver.Unchecked, cleanReason(r.Approval.Reason)
+				default:
+					// Refusing the result would hold up the link for a word
+					// that a later version added.
+					value, note = deliver.Unchecked, "unknown approval result"
 				}
 			}
 

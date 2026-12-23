@@ -101,6 +101,42 @@ func TestApprovalThroughTheCommands(t *testing.T) {
 	}
 }
 
+// TestApprovalAcrossTheRelay: the agent is in one store and the person in
+// another, and the first mail between them is the question.
+func TestApprovalAcrossTheRelay(t *testing.T) {
+	a, b := relayPair(t)
+	t.Setenv("PAGER_WAKE", "off")
+	person := approvaltest.New(t)
+	signedBy(t, person)
+	on(t, b)
+	mustRun(t, "attach", "--session", "p", "--tool", "human", "--root", t.TempDir())
+	mustRun(t, "alias", "me", "--session", "p")
+
+	on(t, a)
+	mustRun(t, "send", "me@vm", "Deploy?", "--session", "sa", "--ask-approval")
+	round(t, a, "vm", b, "mac")
+	on(t, b)
+	q := fromJSON[[]answerRow](t, mustRun(t, "ls", "--json", "--session", "p"))[0]
+	if !q.ApprovalWanted {
+		t.Fatalf("the question lost its request: %+v", q)
+	}
+	args := signedArgs(person, q, approval.Decline, "not today", openDB(t, b).Now())
+	args[1] = "sape@mac"
+	if sent := fromJSON[sentAnswer](t, mustRun(t, args...)); sent.Approval != nil {
+		t.Errorf("this store judged an answer to another one's question: %+v", sent)
+	}
+	round(t, b, "mac", a, "vm")
+
+	hook := hookTurn(t, a, "sa")
+	if !strings.Contains(hook, `approval: verified — the person declined your #1 \"Deploy?\"`) || !strings.Contains(hook, "relayed from peer vm") {
+		t.Errorf("the hook says:\n%s", hook)
+	}
+	on(t, b)
+	if rows := fromJSON[[]answerRow](t, mustRun(t, "ls", "--json", "--session", "p")); len(rows) != 1 {
+		t.Errorf("the person got more than the question: %+v", rows)
+	}
+}
+
 func TestSendRefusesHalfAnApproval(t *testing.T) {
 	personAndAgent(t)
 	person := approvaltest.New(t)

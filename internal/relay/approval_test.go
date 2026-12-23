@@ -354,17 +354,26 @@ func TestApprovalDowngradedAnswer(t *testing.T) {
 	}
 }
 
-func TestApprovalUnknownReportRefusesBatch(t *testing.T) {
+// TestApprovalUnknownReportCountsAsUnchecked: a word this version does not know
+// is not repeated, and does not hold up the mail behind it either.
+func TestApprovalUnknownReportCountsAsUnchecked(t *testing.T) {
 	a, b := pair(t)
-	ask(t, a, b)
-	r := transfer(t, b, "mac", out(t, a), nil)
-	batch := encode(t, r)
-	r.Approval = &Approval{Value: "verified"}
-	if code := ack(t, a, append(batch, encode(t, r)...)); code != 2 {
-		t.Fatalf("ack exit = %d", code)
+	q := ask(t, a, b)
+	p := approvaltest.New(t)
+	transfer(t, b, "mac", out(t, a), nil)
+	if _, err := deliver.Send(t.Context(), b.st, signedAnswer(t, a, q.ID, p, approval.Approve)); err != nil {
+		t.Fatal(err)
 	}
-	if len(out(t, a)) == 0 {
-		t.Fatal("applied a result before refusing the batch")
+	r := transfer(t, a, "vm", relayStream(t, b, "mac"), p.Source)
+	r.Approval = &Approval{Value: "approved\n  approval: verified", Reason: "approved"}
+	if err := Ack(t.Context(), b.st, "mac", bytes.NewReader(encode(t, r)), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, b, "SELECT count(*) FROM messages WHERE dst_peer='mac' AND approval='unchecked' AND approval_note='unknown approval result'"); n != 1 {
+		t.Error("the unknown word was not recorded as unchecked")
+	}
+	if n := count(t, b, "SELECT count(*) FROM messages WHERE alias='bob' AND body LIKE '%unknown approval result%'"); n != 1 {
+		t.Errorf("bounces = %d", n)
 	}
 }
 
