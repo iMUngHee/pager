@@ -737,9 +737,9 @@ fields they do not know. A sender writes the lowest version that can express a
 record.
 
 Every record says the highest version its sender can read (`max_v`). `relay in`
-remembers it from the next message in the sequence, and `relay ack` from a matching
-result for pending mail, even a refusal. A repeated message, one after a gap, or one
-whose name could not be placed teaches `relay in` nothing. What is remembered is the
+remembers it from each message that it imports, and `relay ack` from a matching
+result for pending mail, even a refusal. A message that was repeated, rejected or held
+back teaches `relay in` nothing. What is remembered is the
 last thing the peer said, in either direction, so a delayed record can make it stale
 until the next one.
 

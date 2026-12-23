@@ -40,7 +40,7 @@ these.
 
 | Rows | Decided by | Also written by |
 | --- | --- | --- |
-| `messages` | `deliver` | `peers` renumbers `dst_*` when a link is replaced; `relay` records `relayed_at` and `relay_result`; `store` prunes |
+| `messages` | `deliver` | `peers` renumbers `dst_*` when a link is replaced; `relay` records `relayed_at`, `relay_result` and, on an answer it sent, the peer's `approval`; `store` prunes |
 | `sessions` | `store` (`RecordSession`) | `deliver` moves the causal epoch; `registry` spends the orphan hint |
 | `aliases` | `registry` | `store` keeps a live session's aliases fresh in `RecordSession` |
 | `peers`, `store_identity` | `peers` | the first migration that has them creates the identity |

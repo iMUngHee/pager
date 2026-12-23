@@ -18,6 +18,45 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.14.0 — 2026-12-24
+
+A session can ask for an answer that only the person can give. Until now any session
+could send "yes" in the person's name.
+
+### Added
+
+- Signed approvals. A session asks with `ask_approval` in MCP `msg_send` or with
+  `pager send --ask-approval`. An app such as pager-box answers with the person's
+  signature (`--in-reply-to`, `--decision`, `--signed-at`, `--signature`), and the
+  session's hook text and `msg_list` say `approval: verified` or why not. The signature
+  is checked where it is shown, against a key file that only root can change:
+  `/etc/pager/approval-keys`. Until that file exists every signed answer is
+  `unchecked`. See "Signed approvals" in docs/reference.md. (c13b0b3, 5e97663)
+- `pager approval` shows whose signature counts on this machine.
+- `ls --json` has `approval_wanted`, `in_reply_to`, `approval`, `approval_reason`,
+  `question` and `signed_at`; `send --json` has `approval` and `approval_reason`.
+- Approvals cross the relay. A signed answer needs relay protocol v3, so `pager send`
+  refuses one for a peer that is not known to read it. A session is told when the
+  other side was too old to show its question as a request for approval. (e5e2a1d)
+
+### Fixed
+
+- Some values were printed as stored, such as event kinds, notes, purposes, folders,
+  peer names and database errors. A session that edited the database could write lines
+  in hook text, `msg_list`, `msg_send`, `msg_roster` or a command's output that looked
+  like pager's own. Every stored value now stays on one line. (8bc6df2)
+
+### Upgrading
+
+**The store moves to schema 8, and an older binary cannot open it.** Copy
+`~/.pager/msg.db` first if you may want to go back (`sqlite3 ~/.pager/msg.db ".backup
+<file>"`): `make rollback` restores the binary, not the store. Upgrade every client on
+the machine together, and **restart sessions**: an MCP server that is already running
+does not check signatures and has no `ask_approval`.
+
+Every relay record now carries `max_v`, so a store learns what its peer reads from
+mail in either direction. Older peers ignore it, and can be upgraded one at a time.
+
 ## 0.13.0 — 2026-12-24
 
 Mail that a peer is known not to read is refused when it is sent, instead of being
