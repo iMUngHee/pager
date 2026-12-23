@@ -80,6 +80,19 @@ func TestWaitNewEndsQuietlyWithItsCaller(t *testing.T) {
 	}
 }
 
+// TestWaitNewAnswersMailBeforeAHangUp: which of the two came first cannot be
+// told when both are there at the first look, so one of them has to win.
+func TestWaitNewAnswersMailBeforeAHangUp(t *testing.T) {
+	st, _ := storetest.Open(t)
+	person(t, st, "P", "me")
+	queue(t, st, "me", "a", "waiting")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got, err := WaitNew(ctx, st, "P", 0, time.Now().Add(time.Minute)); got != Ready || err != nil {
+		t.Errorf("mail and a hang-up at once = %q, %v; want %q", got, err, Ready)
+	}
+}
+
 // TestWaitNewReadsNoOldMail keeps a look cheap for a person: none of their mail
 // is ever delivered, so all of it is in the range the index starts from.
 func TestWaitNewReadsNoOldMail(t *testing.T) {

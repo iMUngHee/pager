@@ -364,10 +364,11 @@ func TestWhoListsFreshNamedSessions(t *testing.T) {
 	}
 
 	out := mustRun(t, "who")
-	if !strings.Contains(out, fresh) {
+	listed := firstColumn(out)
+	if !slices.Contains(listed, fresh) {
 		t.Errorf("the roster is missing the live session %q:\n%s", fresh, out)
 	}
-	if strings.Contains(out, gone) {
+	if slices.Contains(listed, gone) {
 		t.Errorf("the roster still lists the stale session %q:\n%s", gone, out)
 	}
 	if !strings.Contains(out, "claude") || !strings.Contains(out, dir) {
@@ -961,6 +962,19 @@ func TestE2ESendToUncheckableHolderKeepsTheOldBehaviour(t *testing.T) {
 	}
 }
 
+// firstColumn is the first word of each line: the names, for a table of
+// sessions. Names are random, so searching the whole output for one can find it
+// inside a word of the text around the table: "mina" is in "termination".
+func firstColumn(out string) []string {
+	var words []string
+	for line := range strings.Lines(out) {
+		if f := strings.Fields(line); len(f) > 0 {
+			words = append(words, f[0])
+		}
+	}
+	return words
+}
+
 func TestWhoHistoryAndExplicitUnknownClaim(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PAGER_DB", filepath.Join(dir, "msg.db"))
@@ -971,7 +985,7 @@ func TestWhoHistoryAndExplicitUnknownClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := mustRun(t, "who")
-	if strings.Contains(out, name) || !strings.Contains(out, "1 older session(s) have unknown presence") {
+	if slices.Contains(firstColumn(out), name) || !strings.Contains(out, "1 older session(s) have unknown presence") {
 		t.Fatalf("default: %s", out)
 	}
 	all := mustRun(t, "who", "--all")

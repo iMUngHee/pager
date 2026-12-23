@@ -242,6 +242,22 @@ func TestWaitProcess(t *testing.T) {
 	}
 }
 
+// TestWaitWithStdinAtEndOfFile: mail that is already there is reported even
+// when nothing holds stdin open, and every time, not only when the look wins a
+// race against the end of file.
+func TestWaitWithStdinAtEndOfFile(t *testing.T) {
+	personAndAgent(t)
+	if out := mustRun(t, "wait", "--session", "p", "--after", "0"); out != "" {
+		t.Errorf("no mail: %q, want nothing", out)
+	}
+	mustRun(t, "send", "me", "hello", "--session", "a")
+	for range 20 {
+		if out := mustRun(t, "wait", "--session", "p", "--after", "0"); out != "ready\n" {
+			t.Fatalf("mail is waiting: %q, want ready", out)
+		}
+	}
+}
+
 func TestWaitRefusesBadArguments(t *testing.T) {
 	personAndAgent(t)
 	for _, args := range [][]string{{}, {"--after", "-1"}, {"--after", "0", "x"}, {"--after", "0", "--timeout", "2h"}} {

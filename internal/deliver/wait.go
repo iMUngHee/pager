@@ -43,23 +43,25 @@ func WaitNew(ctx context.Context, st *store.Store, session string, after int64, 
 }
 
 // Await calls look every tick until it reports true (Ready) or deadline passes
-// (Timeout). The first look comes before either. When ctx ends first nobody is
-// listening any more, and it answers "" without an error.
+// (Timeout). The first look comes before either. When ctx ends and there is
+// nothing to report, nobody is listening any more: it answers "" without an error.
 //
 // SQLite tells a process nothing about what another one wrote, so looking again
 // is the only way. Nothing is held between looks: a long wait keeps no
 // transaction open.
 func Await(ctx context.Context, deadline time.Time, tick time.Duration, look func(context.Context) (bool, error)) (string, error) {
 	for {
-		ready, err := look(ctx)
+		// A hang-up does not cut a look short: whether it came just before or
+		// just after the mail would otherwise decide the answer by chance.
+		ready, err := look(context.WithoutCancel(ctx))
+		if ready && err == nil {
+			return Ready, nil
+		}
 		if ctx.Err() != nil {
-			return "", nil // a look cut short by the hang-up, or begun after it
+			return "", nil
 		}
 		if err != nil {
 			return "", err
-		}
-		if ready {
-			return Ready, nil
 		}
 		left := time.Until(deadline)
 		if left <= 0 {

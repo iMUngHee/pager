@@ -357,9 +357,10 @@ the app has listed so far, or 0. It looks ten times a second and prints one line
 
 After either answer list the inbox and wait again: a timeout is also the moment
 to notice what is not new mail, such as a name that moved here with its older
-messages. **Keep stdin open** for as long as you want the answer. When it closes,
-or was closed or `/dev/null` from the start, the wait ends with no output, so it
-never outlives an app that died.
+messages. **Keep stdin open** for as long as you want the answer. Once it is
+closed, or when it was closed or `/dev/null` from the start, the wait stops
+waiting, so it never outlives an app that died. It still prints `ready` if it
+finds such mail in that moment, and otherwise ends with no output.
 
 Only the two words are answers. No output with exit 0 means the wait was ended,
 and any other exit that waiting is not available, as in a pager older than 0.12.
@@ -564,7 +565,7 @@ is sent.
 
 | Exit | Meaning | Transport should |
 | --- | --- | --- |
-| 0 | `ready` or `timeout` — or nothing, when stdin closed or SIGINT/SIGTERM came first | Run a round after either answer |
+| 0 | `ready` or `timeout` — or nothing, when stdin closed or SIGINT/SIGTERM came and no mail was ready | Run a round after either answer |
 | 1 | The store could not be read | Retry later |
 | 2 | Usage, or a `--peer` that is not registered, including one removed during the wait | Keep polling with `relay out` (below) |
 
@@ -573,7 +574,7 @@ A transport that uses it should:
 - keep **stdin open** for as long as it wants the answer. stdin closing — ssh
   gone, transport stopped — is how wait learns nobody is listening, and it ends
   quietly. A wait started with stdin already at end of file (`</dev/null`,
-  `ssh -n`) ends at once without waiting;
+  `ssh -n`) looks once and ends without waiting;
 - wait only **after a round that left nothing behind**: `relay out` emitted
   nothing, or every record it emitted got a final result that `relay ack`
   applied. Mail the other store deferred is still waiting to leave, so wait
