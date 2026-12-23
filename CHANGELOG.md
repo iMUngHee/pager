@@ -18,6 +18,28 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.13.0 — 2026-12-24
+
+Mail that a peer is known not to read is refused when it is sent, instead of being
+queued and stopping the mail behind it.
+
+### Fixed
+
+- `relay ack` remembers the highest relay version a peer says it reads. `pager send`
+  refuses a message that needs a higher one and names the peer to upgrade. Before,
+  the message was queued, the peer refused it, and everything sent after it waited
+  until the peer was upgraded. A new link starts with the version unknown and takes
+  the same mail as before. (f3ae6de)
+
+### Upgrading
+
+**The store moves to schema 7, and an older binary cannot open it.** Copy
+`~/.pager/msg.db` first if you may want to go back (`sqlite3 ~/.pager/msg.db ".backup
+<file>"`): `make rollback` restores the binary, not the store. Upgrade every client on
+the machine together. An MCP server that is already running keeps working, but does
+not check peer versions until it is restarted. The relay protocol is unchanged, so
+peers can be upgraded one at a time.
+
 ## 0.12.0 — 2026-12-24
 
 An app can show new mail at once instead of asking for it every few seconds.
