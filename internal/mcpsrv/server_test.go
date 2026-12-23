@@ -1013,22 +1013,21 @@ func TestErrorsStayOnOneLine(t *testing.T) {
 // every column of the store, one at a time, and reads what the tools say.
 func TestNoStoredTextLooksLikeAnApproval(t *testing.T) {
 	t.Setenv("PAGER_SESSION", "me")
-	for _, c := range storetest.Columns(t, newStore(t)) {
-		st := newStore(t)
-		seed(t, st, "me", "my-box")
-		seed(t, st, "you", "your-box")
-		if _, err := deliver.Send(t.Context(), st, deliver.SendRequest{Alias: "my-box", Sender: "you", Body: "hello"}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := peers.Add(t.Context(), st, "vm", strings.Repeat("0", 32)); err != nil {
-			t.Fatal(err)
-		}
+	st := newStore(t)
+	seed(t, st, "me", "my-box")
+	seed(t, st, "you", "your-box")
+	if _, err := deliver.Send(t.Context(), st, deliver.SendRequest{Alias: "my-box", Sender: "you", Body: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peers.Add(t.Context(), st, "vm", strings.Repeat("0", 32)); err != nil {
+		t.Fatal(err)
+	}
+	ask := map[string]any{"target": "your-box", "body": "Deploy?", "ask_approval": true, "event_id": "q"}
+	if r := start(t, st).call(2, "tools/call", map[string]any{"name": "msg_send", "arguments": ask}); isError(t, r) {
+		t.Fatal(text(t, r))
+	}
+	storetest.EachForged(t, st, func(column string) {
 		s := start(t, st)
-		ask := map[string]any{"target": "your-box", "body": "Deploy?", "ask_approval": true, "event_id": "q"}
-		if r := s.call(2, "tools/call", map[string]any{"name": "msg_send", "arguments": ask}); isError(t, r) {
-			t.Fatal(text(t, r))
-		}
-		storetest.Forge(t, st, c)
 		for i, call := range []map[string]any{
 			{"name": "msg_send", "arguments": ask},
 			{"name": "msg_send", "arguments": map[string]any{"target": "your-box", "body": "hi"}},
@@ -1036,10 +1035,10 @@ func TestNoStoredTextLooksLikeAnApproval(t *testing.T) {
 			{"name": "msg_list", "arguments": map[string]any{}},
 		} {
 			if line := storetest.ForgedLine(text(t, s.call(3+i, "tools/call", call))); line != "" {
-				t.Errorf("%s.%s forges a line in %s: %s", c.Table, c.Name, call["name"], line)
+				t.Errorf("%s forges a line in %s: %s", column, call["name"], line)
 			}
 		}
-	}
+	})
 }
 
 // TestRetryClaimsNoVerdict: what the store says about the session's own question

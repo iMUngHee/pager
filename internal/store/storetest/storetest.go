@@ -4,6 +4,7 @@ package storetest
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,51 +78,68 @@ func ForgedLine(out string) string {
 	return ""
 }
 
-// Column is one column of the store.
-type Column struct{ Table, Name string }
-
-// Columns lists every column that can hold text. SQLite keeps text in a column
-// of any type except a row's own number.
-func Columns(t testing.TB, st *store.Store) []Column {
-	t.Helper()
-	rows, err := st.QueryContext(t.Context(), `
-		SELECT m.name, c.name FROM sqlite_master m, pragma_table_info(m.name) c
-		 WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'
-		   AND NOT (c.pk = 1 AND c.type = 'INTEGER')`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var out []Column
-	for rows.Next() {
-		var c Column
-		if err := rows.Scan(&c.Table, &c.Name); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, c)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
-
-// Forge appends Forged to a column in every row of its table, the way a session
-// that edits the file can: past the CHECK and REFERENCES clauses.
-func Forge(t testing.TB, st *store.Store, c Column) {
+// EachForged appends Forged to one column of st after another, in every row and
+// past the CHECK and REFERENCES clauses, as a session that edits the file can.
+// It calls read with the column's name each time and then puts the rows back.
+//
+// One store serves every round: opening and closing one waits for the disk
+// several times, and there are as many rounds as columns.
+func EachForged(t testing.TB, st *store.Store, read func(column string)) {
 	t.Helper()
 	conn, err := st.DB().Conn(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	for _, q := range []string{
-		"PRAGMA ignore_check_constraints = ON", "PRAGMA foreign_keys = OFF",
-		fmt.Sprintf("UPDATE %s SET %s = COALESCE(%[2]s, '') || '%s' || rowid", c.Table, c.Name, Forged),
-		"PRAGMA ignore_check_constraints = OFF", "PRAGMA foreign_keys = ON",
-	} {
-		if _, err := conn.ExecContext(t.Context(), q); err != nil {
-			t.Fatalf("forge %s.%s: %v", c.Table, c.Name, err)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := conn.ExecContext(t.Context(), q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
 		}
+	}
+	saved := filepath.Join(t.TempDir(), "saved.db")
+	exec("VACUUM INTO ?", saved)
+	exec("ATTACH ? AS saved", saved)
+	defer exec("DETACH saved")
+	exec("PRAGMA foreign_keys = OFF")
+	defer exec("PRAGMA foreign_keys = ON")
+	exec("PRAGMA ignore_check_constraints = ON")
+	defer exec("PRAGMA ignore_check_constraints = OFF")
+
+	// SQLite keeps text in a column of any type except a row's own number.
+	rows, err := conn.QueryContext(t.Context(), `
+		SELECT m.name, c.name, c.pk = 1 AND c.type = 'INTEGER' FROM main.sqlite_master m, pragma_table_info(m.name) c
+		 WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	var columns [][2]string
+	for rows.Next() {
+		var table, column string
+		var number bool
+		if err := rows.Scan(&table, &column, &number); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(tables, table) {
+			tables = append(tables, table)
+		}
+		if !number {
+			columns = append(columns, [2]string{table, column})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range columns {
+		exec(fmt.Sprintf("UPDATE main.%s SET %s = COALESCE(%[2]s, '') || '%s' || rowid", c[0], c[1], Forged))
+		read(c[0] + "." + c[1])
+		exec("BEGIN IMMEDIATE")
+		for _, table := range tables {
+			exec("DELETE FROM main." + table)
+			exec(fmt.Sprintf("INSERT INTO main.%s SELECT * FROM saved.%[1]s", table))
+		}
+		exec("COMMIT")
 	}
 }

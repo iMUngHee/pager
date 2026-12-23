@@ -31,29 +31,12 @@ func TestNoStoredTextLooksLikeAnApproval(t *testing.T) {
 	mustRun(t, signedArgs(person, q, approval.Decline, "no", st.Now())...)
 	mustRun(t, "send", "agent", "hello", "--session", "b", "--kind", "result", "--task", "t", "--event", "e")
 	mustRun(t, "send", "agent@vm", "hello", "--session", "a")
-	columns := storetest.Columns(t, st)
-	seeded := filepath.Join(t.TempDir(), "seeded.db")
-	if _, err := st.DB().ExecContext(t.Context(), "VACUUM INTO ?", seeded); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(seeded)
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	for _, c := range columns {
-		copied := filepath.Join(t.TempDir(), "msg.db")
-		if err := os.WriteFile(copied, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("PAGER_DB", copied)
-		st := openDB(t, copied)
-		storetest.Forge(t, st, c)
-		_ = st.Close()
+	storetest.EachForged(t, st, func(column string) {
 		look := func(what, out string) {
 			t.Helper()
 			if line := storetest.ForgedLine(out); line != "" {
-				t.Errorf("%s.%s forges a line in %s: %s", c.Table, c.Name, what, line)
+				t.Errorf("%s forges a line in %s: %s", column, what, line)
 			}
 		}
 		for _, event := range []string{"UserPromptSubmit", "SessionStart"} {
@@ -85,7 +68,7 @@ func TestNoStoredTextLooksLikeAnApproval(t *testing.T) {
 			out, _ := capture(t, "", args...) // a command may refuse such a store
 			look("pager "+strings.Join(args, " "), out)
 		}
-	}
+	})
 }
 
 // TestErrorsOfCommandsStayOnOneLine: a session reads the errors of the pager it
