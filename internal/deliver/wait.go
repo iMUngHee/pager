@@ -1,0 +1,76 @@
+package deliver
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/iMUngHee/pager/internal/store"
+)
+
+// The answers of a wait.
+const (
+	Ready   = "ready"
+	Timeout = "timeout"
+)
+
+// Limits on how long a wait holds on.
+const (
+	DefaultWait = 5 * time.Minute
+	MinWait     = time.Second
+	MaxWait     = time.Hour
+)
+
+// newMailTick is how often WaitNew looks. A person is watching for the result.
+const newMailTick = 100 * time.Millisecond
+
+const newMailQuery = `
+	SELECT EXISTS(SELECT 1 FROM messages m JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
+	               WHERE a.session_id = ? AND m.id > ? AND ` + undealtWith + `)`
+
+// WaitNew answers Ready once unread mail with an id above after is in the
+// session's inboxes, or Timeout when deadline passes first. The cursor is what
+// lets an app wait while mail it already shows stays unanswered. Ids are given
+// out in commit order and never reused, so none is passed over.
+func WaitNew(ctx context.Context, st *store.Store, session string, after int64, deadline time.Time) (string, error) {
+	return Await(ctx, deadline, newMailTick, func(ctx context.Context) (bool, error) {
+		var found bool
+		if err := st.QueryRowContext(ctx, newMailQuery, session, after).Scan(&found); err != nil {
+			return false, fmt.Errorf("look for new mail: %w", err)
+		}
+		return found, nil
+	})
+}
+
+// Await calls look every tick until it reports true (Ready) or deadline passes
+// (Timeout). The first look comes before either. When ctx ends first nobody is
+// listening any more, and it answers "" without an error.
+//
+// SQLite tells a process nothing about what another one wrote, so looking again
+// is the only way. Nothing is held between looks: a long wait keeps no
+// transaction open.
+func Await(ctx context.Context, deadline time.Time, tick time.Duration, look func(context.Context) (bool, error)) (string, error) {
+	for {
+		ready, err := look(ctx)
+		if ctx.Err() != nil {
+			return "", nil // a look cut short by the hang-up, or begun after it
+		}
+		if err != nil {
+			return "", err
+		}
+		if ready {
+			return Ready, nil
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return Timeout, nil
+		}
+		t := time.NewTimer(min(tick, left))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return "", nil
+		case <-t.C:
+		}
+	}
+}

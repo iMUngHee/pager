@@ -39,6 +39,7 @@ var commands = []command{
 	{"claim", "<name> [--session <id>] [--allow-unknown]", "Take over an unheld or proven-gone inbox", claim},
 	{"ls", "[--waiting] [--expired] [--json] [--session <id>]", "List messages addressed to this session", list},
 	{"read", "<id>... [--undo] [--session <id>]", "Mark messages in this session's inbox as read, or as unread again", read},
+	{"wait", "--after <id> [--timeout d] [--session <id>]", "Wait until new mail comes to this session, for an app", waitCmd},
 	{"inbox", "", "List every inbox with mail waiting in it", inbox},
 	{"who", "[--all] [--json]", "List recent or runtime-confirmed sessions; --all includes history", who},
 	{"whoami", "[--session <id>] [--json]", "Show the session this invocation resolves to", whoami},

@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/peers"
 	"github.com/iMUngHee/pager/internal/relay"
 	"github.com/iMUngHee/pager/internal/store"
@@ -150,7 +151,7 @@ func relayCmd(args []string) error {
 	peer := fs.String("peer", "", "the peer this stream goes to or comes from")
 	limit := fs.Int("limit", relay.DefaultLimit, fmt.Sprintf("most records to emit (1-%d)", relay.MaxLimit))
 	force := fs.Bool("force", false, "new-id: cancel mail still waiting for peers, telling each sender")
-	timeout := fs.Duration("timeout", relay.DefaultWait, fmt.Sprintf("wait: longest to wait (%v-%v)", relay.MinWait, relay.MaxWait))
+	timeout := fs.Duration("timeout", deliver.DefaultWait, fmt.Sprintf("wait: longest to wait (%v-%v)", deliver.MinWait, deliver.MaxWait))
 	if err := fs.Parse(permute(fs, args[1:])); err != nil {
 		return usageError(err.Error())
 	}
@@ -179,8 +180,8 @@ func relayCmd(args []string) error {
 	if slices.Contains(allowed, "peer") && *peer == "" {
 		return usageError(fmt.Sprintf("relay %s needs --peer", sub))
 	}
-	if *timeout < relay.MinWait || *timeout > relay.MaxWait {
-		return usageError(fmt.Sprintf("--timeout must be between %v and %v (got %v)", relay.MinWait, relay.MaxWait, *timeout))
+	if *timeout < deliver.MinWait || *timeout > deliver.MaxWait {
+		return usageError(fmt.Sprintf("--timeout must be between %v and %v (got %v)", deliver.MinWait, deliver.MaxWait, *timeout))
 	}
 
 	st, err := openStore(ctx)
@@ -217,14 +218,20 @@ func relayCmd(args []string) error {
 	case "ack":
 		return relay.Ack(ctx, st, *peer, os.Stdin, os.Stderr)
 	case "wait":
-		// The transport holds stdin open for as long as it wants the answer;
-		// stdin closing (ssh gone, transport stopped) ends the wait.
-		ctx, cancel := context.WithCancel(ctx)
+		ctx, cancel := whileStdinOpen(ctx)
 		defer cancel()
-		go func(in io.Reader) { _, _ = io.Copy(io.Discard, in); cancel() }(os.Stdin)
 		return relay.Wait(ctx, st, *peer, start.Add(*timeout), os.Stdout)
 	}
 	return usageError(fmt.Sprintf("unknown relay subcommand %q", sub))
+}
+
+// whileStdinOpen ends its context when stdin closes. Whoever starts a wait holds
+// stdin open for as long as it wants the answer, so a wait never outlives an app
+// that died or an ssh connection that dropped.
+func whileStdinOpen(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	go func(in io.Reader) { _, _ = io.Copy(io.Discard, in); cancel() }(os.Stdin)
+	return ctx, cancel
 }
 
 // usageError is a usage mistake, which a transport must not mistake for a

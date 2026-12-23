@@ -6,17 +6,13 @@ import (
 	"io"
 	"time"
 
+	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/peers"
 	"github.com/iMUngHee/pager/internal/store"
 )
 
-// Limits on how long relay wait holds on, and how often it looks.
-const (
-	DefaultWait = 5 * time.Minute
-	MinWait     = time.Second
-	MaxWait     = time.Hour
-	waitTick    = time.Second
-)
+// waitTick is how often relay wait looks.
+const waitTick = time.Second
 
 // waitQuery answers, in one statement, whether peer is registered and whether
 // mail for it is waiting to leave. The second half asks for the rows relay out
@@ -28,9 +24,6 @@ const waitQuery = `SELECT EXISTS(SELECT 1 FROM peers WHERE name = ?1),
 // when deadline passes first. It is advisory: relay out decides what is sent,
 // and mail that is only deferred on the other side still counts as waiting.
 // When ctx ends first (the transport hung up) it prints nothing.
-//
-// Each look is one statement that completes before the sleep, so a long wait
-// holds no transaction and no connection between looks.
 func Wait(ctx context.Context, st *store.Store, peer string, deadline time.Time, w io.Writer) error {
 	return wait(ctx, st, peer, deadline, waitTick, w)
 }
@@ -40,35 +33,21 @@ func wait(ctx context.Context, st *store.Store, peer string, deadline time.Time,
 	if err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	for {
+	answer, err := deliver.Await(ctx, deadline, tick, func(ctx context.Context) (bool, error) {
 		var known, waiting bool
 		if err := st.QueryRowContext(ctx, waitQuery, name).Scan(&known, &waiting); err != nil {
-			if ctx.Err() != nil {
-				return nil // a look cut short by the hang-up, or begun after it
-			}
-			return &ExitError{Code: 1, Err: fmt.Errorf("read outbound mail: %w", err)}
+			return false, &ExitError{Code: 1, Err: fmt.Errorf("read outbound mail: %w", err)}
 		}
 		if !known {
-			return exitf(2, "%w %q (pager peer ls)", peers.ErrUnknown, name)
+			return false, exitf(2, "%w %q (pager peer ls)", peers.ErrUnknown, name)
 		}
-		answer := "ready"
-		if !waiting {
-			left := time.Until(deadline)
-			if left > 0 {
-				t := time.NewTimer(min(tick, left))
-				select {
-				case <-ctx.Done():
-					t.Stop()
-					return nil
-				case <-t.C:
-				}
-				continue
-			}
-			answer = "timeout"
-		}
-		if _, err := fmt.Fprintln(w, answer); err != nil {
-			return &ExitError{Code: 1, Err: fmt.Errorf("write answer: %w", err)}
-		}
-		return nil
+		return waiting, nil
+	})
+	if err != nil || answer == "" {
+		return err
 	}
+	if _, err := fmt.Fprintln(w, answer); err != nil {
+		return &ExitError{Code: 1, Err: fmt.Errorf("write answer: %w", err)}
+	}
+	return nil
 }

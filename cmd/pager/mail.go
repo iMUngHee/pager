@@ -6,9 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/iMUngHee/pager/internal/deliver"
 	"github.com/iMUngHee/pager/internal/dispatch"
@@ -252,4 +255,43 @@ func firstLine(body string) string {
 		return line + " …"
 	}
 	return line
+}
+
+// waitCmd holds on until there is mail an app has not listed yet, so that the
+// app does not have to start pager again and again to find out.
+func waitCmd(args []string) error {
+	start := time.Now()
+	fs := flag.NewFlagSet("wait", flag.ContinueOnError)
+	session := fs.String("session", "", "session id whose inbox to watch")
+	after := fs.Int64("after", -1, "the highest message id already listed, or 0")
+	timeout := fs.Duration("timeout", deliver.DefaultWait, fmt.Sprintf("longest to wait (%v-%v)", deliver.MinWait, deliver.MaxWait))
+	if err := fs.Parse(permute(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || *after < 0 {
+		return errors.New("usage: pager wait --after <id> [--timeout d] [--session <id>]")
+	}
+	if *timeout < deliver.MinWait || *timeout > deliver.MaxWait {
+		return fmt.Errorf("--timeout must be between %v and %v (got %v)", deliver.MinWait, deliver.MaxWait, *timeout)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	st, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	id, err := resolveSession(ctx, st, *session)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := whileStdinOpen(ctx)
+	defer cancel()
+	answer, err := deliver.WaitNew(ctx, st, id, *after, start.Add(*timeout))
+	if err != nil || answer == "" {
+		return err
+	}
+	fmt.Println(answer)
+	return nil
 }

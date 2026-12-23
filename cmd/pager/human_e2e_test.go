@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iMUngHee/pager/internal/deliver"
 )
@@ -209,5 +210,43 @@ func TestPersonNeedsAnExplicitSession(t *testing.T) {
 	}
 	if n := countRows(t, db, "SELECT count(*) FROM sessions WHERE session_id = 'a' AND tool = 'claude'"); n != 1 {
 		t.Error("the agent's session changed")
+	}
+}
+
+// TestWaitProcess runs pager wait the way an app does: as a process whose stdin
+// the app holds open, with the mail sent by another one.
+func TestWaitProcess(t *testing.T) {
+	db := personAndAgent(t)
+	mustRun(t, "send", "me", "already shown", "--session", "a")
+	shown := fromJSON[[]listedRow](t, mustRun(t, "ls", "--json", "--session", "p"))[0].ID
+
+	start := func(args ...string) *pagerProc {
+		return startPager(t, db, append([]string{"wait", "--session", "p", "--after"}, args...)...)
+	}
+	atOnce, mail, closed, late := start("0"), start(fmt.Sprint(shown)), start(fmt.Sprint(shown)), start("999", "--timeout", "1s")
+	if got, code := atOnce.result(t, 10*time.Second); got != "ready\n" || code != 0 {
+		t.Errorf("mail never listed: %q, exit %d", got, code)
+	}
+	mail.running(t)
+	closed.running(t)
+	closed.stdin.Close()
+	if got, code := closed.result(t, 10*time.Second); got != "" || code != 0 {
+		t.Errorf("after the app left: %q, exit %d; want nothing", got, code)
+	}
+	mustRun(t, "send", "me", "new", "--session", "a")
+	if got, code := mail.result(t, 10*time.Second); got != "ready\n" || code != 0 {
+		t.Errorf("new mail: %q, exit %d", got, code)
+	}
+	if got, code := late.result(t, 10*time.Second); got != "timeout\n" || code != 0 {
+		t.Errorf("no mail: %q, exit %d", got, code)
+	}
+}
+
+func TestWaitRefusesBadArguments(t *testing.T) {
+	personAndAgent(t)
+	for _, args := range [][]string{{}, {"--after", "-1"}, {"--after", "0", "x"}, {"--after", "0", "--timeout", "2h"}} {
+		if out, err := capture(t, "", append([]string{"wait", "--session", "p"}, args...)...); err == nil {
+			t.Errorf("pager wait %s succeeded: %s", strings.Join(args, " "), out)
+		}
 	}
 }

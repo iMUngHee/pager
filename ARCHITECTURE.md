@@ -17,7 +17,7 @@ go. Different versions of the binary can have that file open at once.
 | `internal/mcpsrv` | The MCP tools and the caller identity they accept |
 | `internal/dispatch` | One send from start to finish: resolve, store, look at who is there, poke |
 | `internal/relay` | Mail between two stores as lines of JSON: `Out`, `In`, `Ack`, `Wait`, and the `--force` cancellations |
-| `internal/deliver` | Messages: the only insert, causal depth, the delivery lease, what reading records, the loop breaker |
+| `internal/deliver` | Messages: the only insert, causal depth, the delivery lease, what reading records, waiting for new mail, the loop breaker |
 | `internal/registry` | Who is on this machine: aliases, resolving a target to one, the roster, stranded names |
 | `internal/peers` | The other stores mail is relayed with, their links and their sequence numbers |
 | `internal/presence` | What a recorded session's hook age and runtime say about it. It reads no database |

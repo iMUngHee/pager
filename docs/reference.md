@@ -183,6 +183,7 @@ pager ls --expired                 # past the automatic delivery window and stil
 pager ls --json                    # whole messages as JSON, for an app (also: who, whoami, peer ls, send)
 pager read 12 13                   # mark messages in my inbox as read
 pager read --undo 12               # mark one as unread again
+pager wait --after 12              # hold on until newer mail comes, for an app
 pager inbox                        # every inbox with mail waiting (session-independent)
 pager whoami                       # my session and my name
 pager alias review-box             # choose a name (in place of the automatic one)
@@ -283,6 +284,7 @@ added, so ignore the ones you do not know.
 | `pager whoami --json` | One object, below. |
 | `pager peer ls --json` | An array of `name`, `store`, `pending`, `seq`; `[]` without peers. |
 | `pager ls --json`, `pager send --json` | See [A person's inbox](#a-persons-inbox). |
+| `pager wait` | One line, `ready` or `timeout`. See [A person's inbox](#a-persons-inbox). |
 | `pager export` | JSONL, in the [archive's format](#retention-and-archive). |
 | `pager relay …` | See [the transport contract](#the-transport-contract). |
 
@@ -344,6 +346,21 @@ that inbox, nothing is marked. Repeating a call is safe.
 `ls --waiting` lists them again. Mail a hook has delivered cannot be undone, and
 one such id refuses the whole call. Undoing never makes a hook deliver mail
 twice. A pager older than 0.11 refuses `--undo` and changes nothing.
+
+`pager wait --after <id> --session <id>` lets an app show new mail at once
+without starting pager every few seconds. `--after` is the highest message `id`
+the app has listed so far, or 0. It looks ten times a second and prints one line:
+
+- `ready` as soon as unread mail with a higher id is in the inbox. Mail the app
+  already listed does not count, so unanswered mail does not end the wait.
+- `timeout` once `--timeout` has passed (a Go duration, 1s–1h, default 5m).
+
+After either answer list the inbox and wait again: a timeout is also the moment
+to notice what is not new mail, such as a name that moved here with its older
+messages. **Keep stdin open** for as long as you want the answer. When it closes,
+or was closed or `/dev/null` from the start, the wait ends with no output, so it
+never outlives an app that died. Any other exit than 0 means waiting is not
+available, as in a pager older than 0.12: go on polling.
 
 To answer:
 

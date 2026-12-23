@@ -151,6 +151,7 @@ pager ls --expired                       # 자동 배달 창을 넘겼고 아직
 pager ls --json                          # 메시지 전체를 JSON으로 (앱용)
 pager read 12 13                         # 내 수신함의 메시지를 읽음으로 표시
 pager read --undo 12                     # 읽음 표시 취소
+pager wait --after 12                    # 더 새로운 메시지가 올 때까지 기다리기 (앱용)
 pager inbox                              # 대기 중인 메일이 있는 수신함 전부 (세션 무관)
 pager whoami                             # 내 세션과 내 이름
 pager alias review-box                   # 이름을 직접 고르기 (자동 이름을 대신한다)
@@ -242,6 +243,7 @@ hica   2        unknown
 | `pager whoami --json` | 객체 하나. 아래에서 설명한다. |
 | `pager peer ls --json` | `name`, `store`, `pending`, `seq`를 담은 배열. peer가 없으면 `[]`. |
 | `pager ls --json`, `pager send --json` | [사람의 수신함](#사람의-수신함) 참고. |
+| `pager wait` | `ready` 또는 `timeout` 한 줄. [사람의 수신함](#사람의-수신함) 참고. |
 | `pager export` | [아카이브 형식](#보관과-아카이브)의 JSONL. |
 | `pager relay …` | [transport 계약](#transport-계약) 참고. |
 
@@ -302,6 +304,20 @@ pager alias me --session <id>
 다시 나온다. 훅이 이미 배달한 메시지는 취소할 수 없으며, 그런 id가 하나라도 있으면 아무것도 바꾸지
 않는다. 취소해도 훅이 같은 메시지를 두 번 배달하지는 않는다. 0.11보다 오래된 pager는 `--undo`를
 거부하고 아무것도 바꾸지 않는다.
+
+`pager wait --after <id> --session <id>`를 쓰면 앱이 몇 초마다 pager를 실행하지 않고도 새 메시지를
+바로 보여 줄 수 있다. `--after`에는 앱이 지금까지 조회한 메시지의 가장 큰 `id`를 넘기고, 아직
+없으면 0을 넘긴다. 1초에 10번 확인하고 한 줄을 출력한다.
+
+- `ready`: 그보다 id가 큰 읽지 않은 메시지가 수신함에 있으면 바로 출력한다. 앱이 이미 조회한
+  메시지는 세지 않으므로, 답하지 않은 메시지가 남아 있어도 계속 기다린다.
+- `timeout`: `--timeout`이 지나면 출력한다(Go duration, 1s~1h, 기본 5m).
+
+어느 쪽이든 받은 뒤에는 수신함을 조회하고 다시 기다린다. 다른 세션의 이름을 넘겨받으면서 딸려 온
+오래된 메시지처럼 새 메시지가 아닌 변화는 timeout 때 조회해서 알 수 있다. **답을 기다리는 동안
+stdin을 열어 둔다.** stdin이 닫히거나, 처음부터 닫혀 있거나 `/dev/null`이면 아무것도 출력하지 않고
+끝난다. 그래서 앱이 죽은 뒤에 혼자 남지 않는다. 종료 코드가 0이 아니면 기다리기를 쓸 수 없다는
+뜻이다. 0.12보다 오래된 pager도 그렇다. 이때는 하던 대로 주기적으로 조회한다.
 
 답장은 이렇게 보낸다.
 
