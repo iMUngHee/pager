@@ -103,6 +103,25 @@ func TestWindowsNamedPipeMissingKeyIsRefused(t *testing.T) {
 	}
 }
 
+// A session started as administrator serves a pipe that other sessions may not write.
+func TestWindowsNamedPipeThatDeniesAccessIsRefused(t *testing.T) {
+	path := fmt.Sprintf(`\\.\pipe\LOCAL\pager-denied-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	ln, err := winio.ListenPipe(path, &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GR;;;WD)"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	r := newRegistry(t)
+	r.record(t, os.Getpid(), "pipe-session", path, claudePeerProtocol)
+	r.key(t, os.Getpid(), path, "test-token")
+	ctx, cancel := context.WithTimeout(context.Background(), Deadline)
+	defer cancel()
+	err = r.waker().poke(ctx, "pipe-session", "must not be sent")
+	if got := classify(err); got != Refused {
+		t.Fatalf("classify(%v) = %q, want %q", err, got, Refused)
+	}
+}
+
 func TestWindowsNamedPipeServerPIDIsThisProcess(t *testing.T) {
 	path := fmt.Sprintf(`\\.\pipe\LOCAL\pager-server-pid-%d-%d`, os.Getpid(), time.Now().UnixNano())
 	ln, err := winio.ListenPipe(path, nil)
