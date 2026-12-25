@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -16,8 +20,97 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if dir := os.Getenv("PAGER_TEST_MUTE_CODEX_DIR"); dir != "" {
+		muteAppServer(dir)
+		os.Exit(0)
+	}
 	codextest.ServeIfFixture()
 	os.Exit(m.Run())
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// muteAppServer never answers. Once its stdin closes it finishes something, as a
+// server busy with a queue change would, and exits; a file named stay in dir
+// makes it ignore the closed stdin for as long as the file is there.
+func muteAppServer(dir string) {
+	_ = os.WriteFile(filepath.Join(dir, "started"), nil, 0o600)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	for exists(filepath.Join(dir, "stay")) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	_ = os.WriteFile(filepath.Join(dir, "left"), nil, 0o600)
+}
+
+// npm installs codex as a wrapper, codex.cmd on Windows and a script elsewhere, so
+// the app-server is a grandchild that outlives the child pager can kill.
+func TestAMuteAppServerBehindAWrapperIsGivenUp(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, script := "codex", "#!/bin/sh\n\"$PAGER_TEST_MUTE_CODEX\"\nexit\n"
+	if runtime.GOOS == "windows" {
+		name, script = "codex.cmd", "@\"%PAGER_TEST_MUTE_CODEX%\"\r\n"
+	}
+	for _, stays := range []bool{false, true} {
+		t.Run(fmt.Sprint("ignores its closed stdin: ", stays), func(t *testing.T) {
+			home := t.TempDir()
+			stay, left := filepath.Join(home, "stay"), filepath.Join(home, "left")
+			if err := os.WriteFile(filepath.Join(home, name), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if stays {
+				if err := os.WriteFile(stay, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("CODEX_HOME", home)
+			t.Setenv("PATH", home+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("PAGER_TEST_MUTE_CODEX", self)
+			t.Setenv("PAGER_TEST_MUTE_CODEX_DIR", home)
+
+			giveUp := time.After(20 * time.Second)
+			await := func(path, otherwise string) {
+				t.Helper()
+				for !exists(path) {
+					select {
+					case <-giveUp:
+						t.Fatal(otherwise)
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := EnqueueOnce(ctx, "t1", "poke", ours)
+				done <- err
+			}()
+			await(filepath.Join(home, "started"), "the app-server never started")
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("err = %v, want the cancellation", err)
+				}
+			case <-giveUp:
+				t.Fatal("still waiting for the app-server long after the cancellation")
+			}
+			// Returning releases the queue lock, and a change that landed later
+			// would undo or repeat what the next holder does.
+			if !stays && !exists(left) {
+				t.Error("returned while the app-server could still change the queue")
+			}
+			_ = os.Remove(stay)
+			await(left, "the app-server was left running")
+		})
+	}
 }
 
 func ours(text string) bool { return strings.HasPrefix(text, "poke") }

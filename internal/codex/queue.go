@@ -128,6 +128,10 @@ func onDaemon(ctx context.Context, thread string, ours func(string) bool, fn cha
 	return true, fn(ctx, c, waiting)
 }
 
+// exitGrace is how long an app-server that lost its caller may take to exit. With
+// a queue edit's own limit it stays inside the deadline of a hook or a poke.
+const exitGrace = time.Second
+
 // withAppServer runs fn against a `codex app-server` child and ends the child
 // afterwards.
 func withAppServer(ctx context.Context, fn func(*client) error) error {
@@ -146,6 +150,14 @@ func withAppServer(ctx context.Context, fn func(*client) error) error {
 		return err
 	}
 	defer func() { in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	// Killing the child does not end a read that waits when the child is npm's
+	// wrapper: the app-server it started holds the other ends of the pipes. It
+	// exits when its stdin closes, and the read ends with it, so the queue stays
+	// locked while it may still finish a change.
+	defer context.AfterFunc(ctx, func() {
+		in.Close()
+		time.AfterFunc(exitGrace, func() { out.Close() })
+	})()
 	c, err := newClient(ctx, pipes{enc: json.NewEncoder(in), dec: json.NewDecoder(out)})
 	if err != nil {
 		return err
@@ -153,21 +165,29 @@ func withAppServer(ctx context.Context, fn func(*client) error) error {
 	return fn(c)
 }
 
-// pipes is a child's stdin and stdout. Cancelling the context kills the child,
-// which is what ends a read that waits.
+// pipes is a child's stdin and stdout. Whoever opened them closes them when the
+// context ends, which is what ends a read that waits.
 type pipes struct {
 	enc *json.Encoder
 	dec *json.Decoder
 }
 
-func (p pipes) write(_ context.Context, message []byte) error {
-	return p.enc.Encode(json.RawMessage(message))
+func (p pipes) write(ctx context.Context, message []byte) error {
+	return orEnded(ctx, p.enc.Encode(json.RawMessage(message)))
 }
 
-func (p pipes) read(context.Context) ([]byte, error) {
+func (p pipes) read(ctx context.Context) ([]byte, error) {
 	var raw json.RawMessage
 	err := p.dec.Decode(&raw)
-	return raw, err
+	return raw, orEnded(ctx, err)
+}
+
+// orEnded names the end of ctx instead of the closed pipe that follows from it.
+func orEnded(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // queued returns the ids of the text submissions on thread that ours

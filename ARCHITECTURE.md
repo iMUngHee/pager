@@ -109,7 +109,7 @@ pager listens on or connects to a network address; the sockets are local.
 | Prune gate | `Store.PruneOpportunistic`, `PruneNow` | Its token, or a 10-minute lease |
 | Codex queue lock | `codex.withQueue` | The end of the conversation; a dead process releases it |
 | Codex daemon connection | `codex.dialDaemon` | Its caller, on return; the daemon itself is never started or stopped |
-| `codex app-server` child | `codex.withAppServer` | Killed and waited for before the call returns |
+| `codex app-server` child | `codex.withAppServer` | Killed and waited for before the call returns. Behind npm's wrapper it is told to exit by closing its stdin, and waited for up to `exitGrace` |
 | Hook run, poke | `hookio.Deadline`, `wake.Deadline` | 5 seconds each |
 
 ## Extension paths
