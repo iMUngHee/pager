@@ -68,7 +68,8 @@ func withQueue(ctx context.Context, thread string, ours func(string) bool, skip 
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
-	dsn := url.URL{Scheme: "file", Opaque: filepath.Join(home, "pager-wake-lock.sqlite"), RawQuery: "_pragma=busy_timeout(2000)"}
+	// As Path rather than Opaque, so that a # or % in the path is escaped.
+	dsn := url.URL{Scheme: "file", OmitHost: true, Path: filepath.Join(home, "pager-wake-lock.sqlite"), RawQuery: "_pragma=busy_timeout(2000)"}
 	gate, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return err

@@ -113,6 +113,20 @@ func TestAMuteAppServerBehindAWrapperIsGivenUp(t *testing.T) {
 	}
 }
 
+// A user name may hold characters that mean something in a URI, and so then does
+// the path of ~/.codex.
+func TestTheQueueLockIsInCodexHome(t *testing.T) {
+	for _, name := range []string{"a#b", "a%20b", "a b", "사용자"} {
+		home := filepath.Join(t.TempDir(), name)
+		t.Setenv("CODEX_HOME", home)
+		t.Setenv("PATH", "")
+		_, _ = EnqueueOnce(t.Context(), "t1", "poke", ours)
+		if _, err := os.Stat(filepath.Join(home, "pager-wake-lock.sqlite")); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func ours(text string) bool { return strings.HasPrefix(text, "poke") }
 
 // queueBoth puts up a daemon and a codex executable to fall back on, each with
