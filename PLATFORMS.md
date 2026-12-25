@@ -48,7 +48,8 @@
 - Linux, Codex 0.180.0, 2026-12-24: queue list, add and delete over the managed
   daemon's socket, and `pager send` to the resulting model request, run against
   an isolated `CODEX_HOME` with a stand-in model.
-- macOS and Windows: only the test suite's stand-in daemon has been used.
+- macOS: only the test suite's stand-in daemon has been used.
+- Windows: see the native run below.
 
 ## Waiting for new mail (0.12.0)
 
@@ -57,14 +58,14 @@
 - macOS, 2026-12-24, reported by the pager-box side from a build of `767dd7a`:
   75 ms median and 114 ms at most, about 50 ms of CPU for ten seconds, and the wait
   gone 13 ms after its app was killed.
-- Windows: only the test suite has run it.
+- Windows: see the native run below.
 
 ## Peer relay versions (schema 7)
 
 - Linux, 2026-12-24: schema 6 upgrade, relay results and sequence rollback
   passed under `make check`. With a scratch store and a simulated v1 result,
   the CLI refused an extended event and sent the next basic message at seq 2.
-- macOS and Windows: only the test suite has run it.
+- macOS: only the test suite has run it. Windows also ran the round trip below.
 
 ## Signed approvals (0.14.0)
 
@@ -76,6 +77,25 @@
 - macOS and Windows: only the test suite has run it. On Windows no signature is
   checked, because pager does not read access control lists.
 
+## Native Windows run (after 0.14.0)
+
+Windows 11 26300 x64, Go 1.27.5, 2026-12-26, on scratch stores and an isolated
+`CODEX_HOME`:
+
+- `go test ./...`, vet, cross-vet, staticcheck and the source rules pass. `make` is
+  not installed on this machine, so the steps were run one by one, without the race
+  detector.
+- Codex 0.180.0's managed daemon starts on Windows and listens on its Unix socket.
+  Against it, with a stand-in model: loaded threads and their states, one queued
+  wake for three sends, and the queue cleared once read, each in under 10 ms.
+- With the daemon stopped, the wake goes through npm's `codex.cmd` in about 100 ms.
+  When the caller's deadline ends first, no app-server is left behind.
+- `pager wait`: 20 sends, 88 ms median and 119 ms at most from the start of the send
+  to `ready`; gone 2 ms after its stdin closed.
+- Automation sends, a hook delivery with Korean text and paths, and a relay round trip
+  to a store in a folder named `b#1 나` came out intact. `pager approval` says that no
+  signature can be checked here and exits 1.
+
 ## Pending checks
 
 - macOS: a real key in the Secure Enclave, with `/etc` a link to `/private/etc`, from
@@ -84,14 +104,12 @@
 - macOS and Windows: `make hooks` followed by a push. The hook needs `sh` and
   `make`, and the Makefile bash.
 - macOS/Windows: run an automation send from an OS
-  timer (launchd, Task Scheduler). Consistent database path spelling
-  (including case) is required; aliases of the same underlying file are
-  outside the archive naming contract.
+  timer (launchd, Task Scheduler); on Windows it was run from a shell only.
+  Consistent database path spelling (including case) is required; aliases of the
+  same underlying file are outside the archive naming contract.
 
 
 - macOS: native control-socket runtime observation and end-to-end process probes
   were not run locally; cross-compilation is checked separately.
-- Windows: native managed-daemon endpoint availability and runtime observation
-  were not run locally; cross-compilation is checked separately. An unavailable
-  Unix socket yields unknown rather than starting a server or declaring a thread
-  gone.
+- Linux and macOS: a Codex app-server that never answers behind npm's wrapper script.
+  Only the test suite's stand-in has been used there.
