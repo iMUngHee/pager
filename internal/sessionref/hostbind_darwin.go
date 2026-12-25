@@ -4,6 +4,7 @@ package sessionref
 
 import (
 	"bytes"
+	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
@@ -15,8 +16,8 @@ const procInfoSupported = true
 // procInfo reads the parent pid, start token, and an identifying command string
 // for pid via sysctl.
 //
-// The command string is comm plus the executable path, never the full argv —
-// see commandMatchesClient.
+// The command string is comm plus the executable's file name, never the full argv
+// or the executable's folders — see commandMatchesClient.
 func procInfo(pid int) (ppid int, start int64, cmd string, ok bool) {
 	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	if err != nil || kp == nil {
@@ -24,7 +25,7 @@ func procInfo(pid int) (ppid int, start int64, cmd string, ok bool) {
 	}
 	ppid = int(kp.Eproc.Ppid)
 	start = int64(kp.Proc.P_starttime.Sec)*1000 + int64(kp.Proc.P_starttime.Usec)/1000
-	return ppid, start, nullTerminated(kp.Proc.P_comm[:]) + " " + execPath(pid), true
+	return ppid, start, nullTerminated(kp.Proc.P_comm[:]) + " " + filepath.Base(execPath(pid)), true
 }
 
 // execPath returns the executable path from KERN_PROCARGS2, or "" when it is

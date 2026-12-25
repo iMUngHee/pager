@@ -56,8 +56,7 @@ func newProcSource() *procSource { return &procSource{} }
 // identifying detail is missing, and Detect refuses a host it cannot identify
 // rather than recording an ambiguous one.
 //
-// Never the full command line — see commandMatchesClient — and never the image's
-// folders: names are told apart by spaces, and folders here often hold some.
+// Neither the full command line nor the image's folders — see commandMatchesClient.
 func (s *procSource) info(pid int) (ppid int, start int64, cmd string, ok bool) {
 	if pid <= 0 {
 		return 0, 0, "", false

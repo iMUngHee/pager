@@ -162,9 +162,10 @@ func detectFrom(src procWalker) (string, Instance, bool) {
 
 // commandMatchesClient reports whether cmd identifies the given client.
 //
-// Only comm and argv0 are ever passed in, never the full argv: a hook command
-// line can contain paths like ~/.codex, and matching against those would make
-// an unrelated process look like a codex host.
+// Only comm and argv0's file name are ever passed in. The full argv is not: a hook
+// command line can contain paths like ~/.codex, and matching against those would
+// make an unrelated process look like a codex host. Nor are argv0's folders: names
+// are told apart by spaces, and a folder may hold some.
 func commandMatchesClient(client, cmd string) bool {
 	for field := range strings.FieldsSeq(strings.ToLower(cmd)) {
 		base := strings.TrimSuffix(filepath.Base(field), ".exe")

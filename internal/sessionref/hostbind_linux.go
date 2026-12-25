@@ -4,6 +4,7 @@ package sessionref
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -13,10 +14,10 @@ import (
 const procInfoSupported = true
 
 // procInfo reads the parent pid, start token (starttime in clock ticks, which
-// every reader on the machine sees identically), and comm plus argv0 from
-// /proc/<pid>.
+// every reader on the machine sees identically), and comm plus argv0's file name
+// from /proc/<pid>.
 //
-// argv0 rather than the full argv — see commandMatchesClient.
+// Neither the full argv nor argv0's folders — see commandMatchesClient.
 func procInfo(pid int) (ppid int, start int64, cmd string, ok bool) {
 	statBytes, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
@@ -48,5 +49,5 @@ func procInfo(pid int) (ppid int, start int64, cmd string, ok bool) {
 	if i := strings.IndexByte(argv0, 0); i >= 0 {
 		argv0 = argv0[:i]
 	}
-	return ppid, start, comm + " " + argv0, true
+	return ppid, start, comm + " " + filepath.Base(argv0), true
 }
