@@ -4,6 +4,7 @@ package sessionref
 
 import (
 	"errors"
+	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -42,7 +43,7 @@ func newProcSource() *procSource { return &procSource{} }
 
 // info reads the parent pid, start token (process creation time in
 // nanoseconds, fixed for the life of the process and seen identically by every
-// reader on the machine), and the image name plus image path for pid.
+// reader on the machine), and the image name plus the image's file name for pid.
 //
 // The snapshot doubles as the existence oracle: a pid absent from it is a
 // process that is gone, which is the definite "no" Alive is built to
@@ -55,7 +56,8 @@ func newProcSource() *procSource { return &procSource{} }
 // identifying detail is missing, and Detect refuses a host it cannot identify
 // rather than recording an ambiguous one.
 //
-// Image name plus path, never the full command line — see commandMatchesClient.
+// Never the full command line — see commandMatchesClient — and never the image's
+// folders: names are told apart by spaces, and folders here often hold some.
 func (s *procSource) info(pid int) (ppid int, start int64, cmd string, ok bool) {
 	if pid <= 0 {
 		return 0, 0, "", false
@@ -80,7 +82,7 @@ func (s *procSource) info(pid int) (ppid int, start int64, cmd string, ok bool) 
 		start = token
 	}
 	if path := imagePath(handle); path != "" {
-		cmd += " " + path
+		cmd += " " + filepath.Base(path)
 	}
 	return entry.ppid, start, cmd, true
 }
