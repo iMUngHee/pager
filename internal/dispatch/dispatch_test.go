@@ -243,6 +243,39 @@ func TestSendReportsTheMessageWhenSenderToolFails(t *testing.T) {
 	}
 }
 
+// A reader that passes over an agent's poke, as Gaebu does, must be able to tell
+// a person's mail from it, whatever session or label it was sent with.
+func TestAPersonsMailIsNamedInThePoke(t *testing.T) {
+	st, _ := storetest.Open(t)
+	named(t, st, "s-kipa", "kipa", "")
+	named(t, st, "s-sape", "sape", "")
+	for _, tc := range []struct {
+		sender, label string
+		human         bool
+		want          string
+	}{
+		{"s-sape", "", false, " from sape (claude session). "},
+		{"s-sape", "", true, " from sape (human session). "},
+		{"s-sape", "Owner", true, " from Owner (human session). "},
+		{"s-sape", "sape (claude session)", true, " from sape (claude session) (human session). "},
+		{"", "sape (claude session)", true, " from sape (claude session) (human session). "},
+		{"", "", true, " (human session). "},
+	} {
+		var poke string
+		on := machine("live", func(_ context.Context, _, body string) wake.Result {
+			poke = body
+			return wake.Result{Outcome: wake.Woken}
+		})
+		req := Request{Target: "kipa", Body: "stop", Sender: tc.sender, Label: tc.label, Human: tc.human}
+		if _, err := send(t.Context(), st, req, on); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(poke, tc.want) || !wake.IsPokePrompt(poke) {
+			t.Errorf("sender %q, label %q, human %v: poke = %q, want %q in it", tc.sender, tc.label, tc.human, poke, tc.want)
+		}
+	}
+}
+
 func TestAutomationReminderWakesButReadRetryDoesNot(t *testing.T) {
 	st, _ := storetest.Open(t)
 	named(t, st, "recipient", "inbox", "")

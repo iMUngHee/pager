@@ -18,6 +18,20 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.14.1 — 2026-12-31
+
+### Fixed
+
+- The poke for mail sent with `--human` to a session on this machine ends the sender
+  with `(human session)`, whatever session or `--label` it was sent with. Before, it named the session it was
+  sent from, so a "stop" the person sent from inside an agent's session looked like
+  that agent's own mail. Gaebu 0.11.2 passes over an agent's poke and not a person's.
+
+### Upgrading
+
+The store and the relay protocol are unchanged. Nothing has to be restarted: only
+`pager send` takes `--human`, and it runs the installed binary each time.
+
 ## 0.14.0 — 2026-12-24
 
 A session can ask for an answer that only the person can give. Until now any session
