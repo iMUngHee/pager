@@ -48,8 +48,9 @@ const legacyPokeRecoveryHint = " If it is not shown with this turn, run msg_list
 // `pager ls` would show the message and then have the next hook inject it
 // again.
 //
-// tool is the sender's host ("claude" or "codex") and may be "". It is named
-// because the receiving host wraps the poke in its own framing — Claude Code
+// tool is the sender's host ("claude" or "codex"), "human" for mail a person
+// sent, and may be "". It comes after the label, which the sender chooses, so a
+// label cannot stand in for it. It is named because the receiving host wraps the poke in its own framing — Claude Code
 // says "another Claude session sent a message" whatever the sender runs under —
 // so without it a Codex sender reads as Claude.
 func PokeBody(alias, label, tool string) string {

@@ -175,6 +175,11 @@ func send(ctx context.Context, st *store.Store, req Request, on hosts) (Result, 
 	if err != nil {
 		return res, err
 	}
+	if req.Human {
+		// The poke names the person even when they borrow a session or a label,
+		// so that no reader takes their mail for that session's.
+		tool = store.ToolHuman
+	}
 	woke := on.wake(ctx, found.SessionID, wake.PokeBody(found.Alias, label, tool))
 
 	// A delivered poke or a live endpoint's refusal is stronger evidence than

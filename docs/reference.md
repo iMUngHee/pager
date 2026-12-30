@@ -391,7 +391,10 @@ pager send <reply_to> --session <id> --human --json \
   another session claims it before reading. Leave the flag out for `name@peer`: only the other store knows who
   holds a name there.
 
-`--human` is a claim, not proof. Any local process can make it.
+`--human` is a claim, not proof. Any local process can make it. The poke says
+`from <label> (human session)`, also when `--session` or `--label` names an agent.
+The relay does not carry the claim: a peer's poke says `from <label> on <peer>` and
+the sending session's tool.
 
 `pager attach` is handled by the hook — you need it only when writing by hand
 without registering hooks.
