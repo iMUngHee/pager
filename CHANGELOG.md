@@ -18,6 +18,19 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.15.4 — 2026-12-31
+
+### Fixed
+
+- On Windows, `pager relay wait` checks every 50 ms. File notifications
+  could be delayed while the SQLite log stayed open, leaving mail to wait
+  for the one-second fallback.
+
+### Upgrading
+
+No database, protocol or configuration changes. The next relay wait uses
+the new interval. Existing sessions can keep running.
+
 ## 0.15.3 — 2026-12-31
 
 ### Changed

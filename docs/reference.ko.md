@@ -614,8 +614,9 @@ transport는 또한:
 ssh vm pager relay wait --peer laptop    # ready 또는 timeout을 출력한다
 ```
 
-시작할 때와 SQLite 쓰기 로그(WAL)가 바뀌었다는 알림을 받을 때 인덱스 조회 하나로 그 peer 앞으로
-나갈 메일이 있는지 확인한다. 알림이 없어도 1초에 한 번은 확인한다. 그리고 LF로 끝나는 줄 하나를
+시작할 때 인덱스 조회 하나로 그 peer 앞으로 나갈 메일이 있는지 확인한다. Windows에서는 50ms마다
+다시 확인한다. macOS와 Linux에서는 SQLite 쓰기 로그(WAL)가 바뀌었다는 알림을 받을 때마다,
+알림이 없어도 1초에 한 번은 확인한다. 그리고 LF로 끝나는 줄 하나를
 출력한다: 메일이 생기는 즉시 `ready`, `--timeout`(Go duration, 1s–1h, 기본 5m, 시작한 때부터 잰다)이 먼저
 지나면 `timeout`. 이 답은 참고용이다: 무엇을 보낼지는 여전히 `relay out`이 정한다.
 

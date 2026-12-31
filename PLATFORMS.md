@@ -141,3 +141,10 @@ On Linux, a second connection wrote to a watched database and two separate
 pager processes relayed mail both ways between temporary homes, including
 an older peer. Native macOS and Windows watcher checks run in CI. This did
 not exercise network filesystems or a sleeping laptop.
+
+## Windows relay rechecks (0.15.4)
+
+With both database connections open, the Windows CI runner received
+no log write event within three seconds. The same test passed on
+Linux and macOS. Windows now uses a periodic recheck in that test and
+in relay wait. This does not measure idle CPU on Windows.

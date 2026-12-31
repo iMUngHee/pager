@@ -20,6 +20,6 @@ func TestWatchWritesFromAnotherConnection(t *testing.T) {
 	select {
 	case <-changes:
 	case <-time.After(3 * time.Second):
-		t.Fatal("no hint for a write from a second connection")
+		t.Fatal("no recheck while both connections stayed open")
 	}
 }

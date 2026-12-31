@@ -1,6 +1,7 @@
 package store
 
 import (
+	"runtime"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
@@ -9,7 +10,13 @@ import (
 // WatchWrites hints that a new transaction may be visible. Register before
 // reading. The WAL can change before commit and a filesystem may drop events
 // or not support watches at all, so callers still need a timer.
-func (s *Store) WatchWrites() (<-chan struct{}, func()) {
+func (s *Store) WatchWrites() (<-chan time.Time, func()) {
+	// Windows may defer last-write notifications until writers close their
+	// handles. SQLite keeps the WAL open through the wait itself.
+	if runtime.GOOS == "windows" {
+		t := time.NewTicker(50 * time.Millisecond)
+		return t.C, t.Stop
+	}
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, func() {}
@@ -19,7 +26,7 @@ func (s *Store) WatchWrites() (<-chan struct{}, func()) {
 		stop()
 		return nil, func() {}
 	}
-	hints := make(chan struct{}, 1)
+	hints := make(chan time.Time, 1)
 	go func() {
 		var pending <-chan time.Time
 		for {
@@ -33,10 +40,10 @@ func (s *Store) WatchWrites() (<-chan struct{}, func()) {
 					// Continuous writes must not postpone a lookup indefinitely.
 					pending = time.After(5 * time.Millisecond)
 				}
-			case <-pending:
+			case at := <-pending:
 				pending = nil
 				select {
-				case hints <- struct{}{}:
+				case hints <- at:
 				default:
 				}
 			case _, ok := <-w.Errors:

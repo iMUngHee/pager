@@ -49,7 +49,7 @@ func WaitNew(ctx context.Context, st *store.Store, session string, after int64, 
 // SQLite tells a process nothing about what another one wrote, so looking again
 // is the only way. Nothing is held between looks: a long wait keeps no
 // transaction open.
-func Await(ctx context.Context, deadline time.Time, tick time.Duration, hints <-chan struct{}, look func(context.Context) (bool, error)) (string, error) {
+func Await(ctx context.Context, deadline time.Time, tick time.Duration, hints <-chan time.Time, look func(context.Context) (bool, error)) (string, error) {
 	for {
 		// A hang-up does not cut a look short: whether it came just before or
 		// just after the mail would otherwise decide the answer by chance.

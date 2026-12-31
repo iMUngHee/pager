@@ -7,7 +7,7 @@ import (
 )
 
 func TestAwaitChecksHintsAgainstTheStore(t *testing.T) {
-	hints := make(chan struct{}, 1)
+	hints := make(chan time.Time, 1)
 	looks := 0
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -16,7 +16,7 @@ func TestAwaitChecksHintsAgainstTheStore(t *testing.T) {
 		if looks == 3 {
 			return true, nil
 		}
-		hints <- struct{}{}
+		hints <- time.Now()
 		return false, nil
 	})
 	if answer != Ready || err != nil || looks != 3 {
