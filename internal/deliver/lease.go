@@ -15,8 +15,7 @@ import (
 	"github.com/iMUngHee/pager/internal/store"
 )
 
-// Limits are the delivery bounds. Every default is an estimate; no production
-// signal informed them.
+// Limits are the delivery bounds. The byte budget applies to the rendered batch.
 type Limits struct {
 	// MaxInjectBytes caps the UTF-8 size of the injected text itself, senders
 	// and ids and separators included — not the sum of the message bodies.
@@ -24,8 +23,8 @@ type Limits struct {
 	// MaxBatch caps how many messages one run may carry. It and the byte
 	// budget both apply; whichever binds first wins.
 	MaxBatch int
-	// MaxBodyRunes caps one body, in characters rather than bytes so a
-	// Korean message is not cut three times shorter than an English one.
+	// MaxBodyRunes sets a hard character cap. Zero lets whole messages
+	// use spare bytes after reserving space for the batch.
 	MaxBodyRunes int
 	// InjectTTL is how long a message stays eligible for automatic delivery.
 	// Past it the message survives in the database but stops being retried,
@@ -41,7 +40,6 @@ func DefaultLimits() Limits {
 	return Limits{
 		MaxInjectBytes: 2000,
 		MaxBatch:       5,
-		MaxBodyRunes:   280,
 		InjectTTL:      72 * time.Hour,
 		Lease:          2 * time.Minute,
 	}
@@ -74,6 +72,7 @@ func durationVar(name string, target *time.Duration) {
 
 // Pending is one message eligible for injection.
 type Pending struct {
+	Seen        bool
 	Kind        string
 	PauseReason string
 	ID          int64
@@ -159,7 +158,7 @@ func Candidates(ctx context.Context, st *store.Store, session string, lim Limits
 
 	rows, err := st.QueryContext(ctx, `
 		SELECT m.id, COALESCE(m.sender_label, ''), m.body, m.hop, m.created_at,
-		       COALESCE(m.src_peer, ''), COALESCE(m.src_from, ''),m.event_kind,m.wake_note,
+		       COALESCE(m.src_peer, ''), COALESCE(m.src_from, ''),m.event_kind,m.wake_note,m.listed_at IS NOT NULL,
 		       `+answerColumns+`
 		  FROM messages m JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
 		       `+answerJoin+`
@@ -177,7 +176,7 @@ func Candidates(ctx context.Context, st *store.Store, session string, lim Limits
 	for rows.Next() {
 		var p Pending
 		var a answerScan
-		if err := rows.Scan(append([]any{&p.ID, &p.Sender, &p.Body, &p.Hop, &p.CreatedAt, &p.SrcPeer, &p.SrcFrom, &p.Kind, &p.PauseReason},
+		if err := rows.Scan(append([]any{&p.ID, &p.Sender, &p.Body, &p.Hop, &p.CreatedAt, &p.SrcPeer, &p.SrcFrom, &p.Kind, &p.PauseReason, &p.Seen},
 			a.dest()...)...); err != nil {
 			return nil, 0, fmt.Errorf("list candidates: %w", err)
 		}

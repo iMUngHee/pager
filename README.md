@@ -121,6 +121,8 @@ states the exact terms.
 | `pager send <name> "…"` | Send. |
 | `pager send <name>@<peer> "…"` | Send to a session in another store, carried by a relay. |
 | `pager ls` | What came to me. |
+| `pager show 12` | Read one whole message in my inbox without marking it read. |
+| `pager ls --after 12` | List messages with a higher local number. |
 | `pager ls --waiting` | What nobody has picked up yet. |
 | `pager ls --json` | The same, whole, for an app to read. |
 | `pager read <id>` | Mark a message in my inbox as read. |
@@ -161,6 +163,10 @@ codex  mcp add pager       -- pager mcp
 Three tools: `msg_send` to send, `msg_list` to read your own mail, `msg_roster`
 to see who you could send to. An agent learns its own name from the hook, but
 learns other names only from mail it receives — hence the roster.
+
+For a cut message, use `msg_list(id=12)` with its number. Use
+`msg_list(after=12)` to catch up or `msg_list(waiting=true)` to poll.
+A call without filters returns the whole inbox.
 
 ## Sessions on another machine (optional)
 

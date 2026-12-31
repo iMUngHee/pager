@@ -223,7 +223,7 @@ func TestExpectedHolderIsRefusedForAnotherStore(t *testing.T) {
 // of the rendered text the budget measures.
 func TestTruncationSaysHowToReadTheRest(t *testing.T) {
 	lim := DefaultLimits()
-	long := strings.Repeat("가", lim.MaxBodyRunes+1)
+	long := strings.Repeat("가", lim.MaxInjectBytes)
 	chosen, held := selectWithinBudget([]Pending{{ID: 1, Sender: "me", Body: long}, {ID: 2, Sender: "me", Body: long}, {ID: 3, Sender: "me", Body: long}}, 0, lim)
 	out := Render(Batch{Messages: chosen, Held: held})
 	if n := strings.Count(out, "msg_list"); n != len(chosen) {

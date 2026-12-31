@@ -93,7 +93,9 @@ func (s *Server) register() {
 	s.mcp.AddTool(
 		mcp.NewTool("msg_list",
 			mcp.WithDescription(
-				"List messages addressed to this session. Returns the whole history, delivered ones included, unless narrowed."),
+				"Read this session’s mail. Use id for one whole message, after for newer mail or waiting to poll. Without a filter this returns the entire inbox."),
+			mcp.WithInteger("id", mcp.Min(1), mcp.Description("One local message number, including delivered mail. Omit after.")),
+			mcp.WithInteger("after", mcp.Min(0), mcp.Description("Only local message numbers greater than this one. Omit id.")),
 			mcp.WithBoolean("waiting",
 				mcp.Description("Show only messages nobody has dealt with yet — neither injected by a hook nor returned by an earlier listing. The cheap way to poll during a long turn, and usually empty.")),
 			mcp.WithBoolean("expired",
@@ -240,16 +242,42 @@ func (s *Server) handleRoster(ctx context.Context, req mcp.CallToolRequest) (*mc
 		peers.FormatFooter(seen, s.st.Now())), nil
 }
 
+// JSON-RPC decodes numbers into float64. Reject ambiguous IDs instead of
+// rounding them or falling back to reading and marking the whole inbox.
+func messageNumber(args map[string]any, key string, minID int64) (int64, error) {
+	raw, exists := args[key]
+	if !exists {
+		return 0, nil
+	}
+	n, ok := raw.(float64)
+	if !ok || n < float64(minID) || n > 1<<53-1 || float64(int64(n)) != n {
+		return 0, fmt.Errorf("%s must be an integer between %d and %d", key, minID, 1<<53-1)
+	}
+	return int64(n), nil
+}
+
 func (s *Server) handleList(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := req.GetArguments()
 	waiting, _ := args["waiting"].(bool)
 	expired, _ := args["expired"].(bool)
 
+	id, err := messageNumber(args, "id", 1)
+	if err != nil {
+		return failed(err), nil
+	}
+	after, err := messageNumber(args, "after", 0)
+	if err != nil {
+		return failed(err), nil
+	}
+	if _, ok := args["after"]; ok && id != 0 {
+		return failed(fmt.Errorf("choose either id or after")), nil
+	}
+	sel := deliver.Selection{Filter: deliver.FilterFrom(waiting, expired), ID: id, After: after}
 	session, err := s.session(ctx, req)
 	if err != nil {
 		return failed(err), nil
 	}
-	messages, err := deliver.List(ctx, s.st, session, deliver.FilterFrom(waiting, expired), deliver.LimitsFromEnv())
+	messages, err := deliver.ListMatching(ctx, s.st, session, sel, deliver.LimitsFromEnv())
 	if err != nil {
 		return failed(err), nil
 	}
@@ -280,40 +308,7 @@ func (s *Server) handleList(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	// would be the other defensible choice, but it would mean a message is
 	// reported as already seen by the very response that is showing it.
 	var sb strings.Builder
-	keys := approval.Once(s.keys)
-	for _, m := range messages {
-		// Lines after a body's first are prefixed so that no body text can
-		// stand where pager's own provenance line goes; the label is one line
-		// by construction. The provenance line sits directly under the line
-		// that names the sender, as in hook delivery, however long the body.
-		lines := display.BodyLines(m.Body)
-		fmt.Fprintf(&sb, "#%d [%s] %s -> %s: %s\n", m.ID, m.State(), display.Label(m.Sender), display.Line(m.Alias), lines[0])
-		if m.PauseReason != "" {
-			sb.WriteString("  " + deliver.PauseSummary(m.PauseReason) + "\n")
-		}
-		if m.Kind != "update" {
-			fmt.Fprintf(&sb, "  event: %s\n", display.Line(m.Kind))
-		}
-		if line := deliver.ProvenanceLine(m.SrcPeer, m.SrcFrom); line != "" {
-			sb.WriteString("  " + line + "\n")
-		}
-		verdict := m.Answer.Verdict(keys)
-		if line := verdict.Line(false); line != "" {
-			sb.WriteString("  " + line + "\n")
-		}
-		if verdict.Question != "" {
-			// The line above names the sender, the inbox and the start of the
-			// body without marks between them, so what was signed is shown
-			// again, whole and apart.
-			for _, line := range display.BodyLines(verdict.Question) {
-				sb.WriteString("? " + line + "\n")
-			}
-			lines = append(lines[:1:1], lines...)
-		}
-		for _, line := range lines[1:] {
-			sb.WriteString("> " + line + "\n")
-		}
-	}
+	deliver.WriteListing(&sb, messages, s.keys)
 	// A failed stamp must not cost the caller its mail: it already has the
 	// messages in hand, and losing them to bookkeeping would be the worse
 	// outcome. Saying so is not optional either -- silence here would look

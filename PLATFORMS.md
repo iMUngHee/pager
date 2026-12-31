@@ -113,3 +113,10 @@ Windows 11 26300 x64, Go 1.27.5, 2026-12-26, on scratch stores and an isolated
   were not run locally; cross-compilation is checked separately.
 - Linux and macOS: a Codex app-server that never answers behind npm's wrapper script.
   Only the test suite's stand-in has been used there.
+
+## Inbox lookup and hook previews (0.15.0)
+
+- Linux amd64: exercised the CLI, the MCP stdio protocol, read state, hook
+  rendering and concurrent writes on isolated stores. Replayed delivery
+  sizes with synthetic text. No live session was used as a test recipient.
+- macOS arm64 and Windows amd64: local cross-vet only. Native checks run in CI.

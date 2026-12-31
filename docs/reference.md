@@ -178,6 +178,8 @@ The README table covers the common ones. This is all of them.
 pager who                          # sessions you can call + whether each host is alive
 pager send hica "parser is yours"  # send
 pager ls                           # what came to me (including already-read)
+pager show 12                      # one whole inbox message, even after delivery
+pager ls --after 12                # local numbers greater than 12
 pager ls --waiting                 # only what nobody has picked up — for mid-task checks
 pager ls --expired                 # past the automatic delivery window and still untouched
 pager ls --json                    # whole messages as JSON, for an app (also: who, whoami, peer ls, send)
@@ -213,6 +215,18 @@ what has neither. So `--waiting` is not "what **I** haven't seen" but "what
 **nobody** has touched yet". `pager ls` records nothing — reading someone
 else's inbox with `ls --session` does not consume their mail — so the list a
 human reads is unaffected by this distinction.
+
+Use the number shown by the receiving hook, even for relayed mail. `pager show`
+and `pager ls --after` use the same inbox as `ls`, accept `--session` and leave
+read state alone. Both accept a number or a quoted `'#12'`. With `--json` they
+use the array format of `ls --json`. A missing number or a message outside
+that inbox makes `show` fail. Zero is valid only as an `--after` starting point.
+
+MCP `msg_list` accepts either `id` or `after` as a number. Both work with
+`waiting` and `expired`. Only returned messages are marked as seen.
+For a truncated message use `id` alone, since the hook already delivered it.
+If the MCP server still advertises only the older filters, use `pager show`
+until the next reconnect.
 
 A message read by polling is **injected again by the hook on the next turn.**
 That is intent, not a bug: context may have been compacted in between, so "who
@@ -846,7 +860,7 @@ That record and those behind it wait until the peer can read it.
 | `PAGER_CLIENT` | auto-detected | Pin the host tool (`claude`/`codex`). **An unrecognized value means "no host"** |
 | `PAGER_MAX_INJECT_BYTES` | `2000` | UTF-8 bytes for the whole injected text |
 | `PAGER_MAX_BATCH` | `5` | Most messages injected at once |
-| `PAGER_MAX_BODY_RUNES` | `280` | Body truncation point (in characters) |
+| `PAGER_MAX_BODY_RUNES` | adaptive | Set a positive number to cap every body at that many characters |
 | `PAGER_INJECT_TTL` | `72h` | Automatic delivery window. Past it, retry stops (nothing is deleted) |
 | `PAGER_LEASE` | `2m` | How long a claim is held |
 | `PAGER_ARCHIVE` | on | `off` deletes without archiving. **Any value other than `off` is on** |
@@ -885,7 +899,11 @@ These queue APIs are experimental. Unsupported responses, lock failures or a
 missing CLI defer the wake and preserve mail rather than adding blindly. After
 upgrading pager, restart persistent MCP clients before testing the new behavior.
 
-Every default is an **estimate**, chosen without production metrics.
+By default the hook reserves up to 80 characters per body and spends spare
+bytes on whole messages, starting with those that need the fewest extra bytes.
+Order stays the same. A preview carries the original length and a command
+to read that message alone. A message marked `already read` was previously
+listed by MCP or marked read. Check the ID before acting again.
 
 ## Retention and archive
 

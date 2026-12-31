@@ -18,6 +18,28 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.15.0 — 2026-12-31
+
+### Added
+
+- `pager show <id>` prints one whole inbox message. `pager ls --after <id>`
+  lists only newer mail. Both accept `--session` and `--json` and leave read
+  state alone. MCP `msg_list` accepts `id` or `after` and marks only results.
+- Hooks mark mail already read by a poll or an app as `already read`.
+
+### Changed
+
+- Within the existing byte and batch limits, hooks now fit as many whole
+  messages as possible after reserving an 80-character preview per message.
+  A cut carries the command to read that message. Set `PAGER_MAX_BODY_RUNES`
+  to a positive number to keep a fixed cap, such as the previous 280.
+
+### Upgrading
+
+Hooks and the CLI pick up a replacement binary immediately. Reconnect an MCP
+client before using the new filters. An older server may ignore them and
+return the whole inbox. The store, export format and relay are unchanged.
+
 ## 0.14.1 — 2026-12-31
 
 ### Fixed

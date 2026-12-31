@@ -1058,3 +1058,42 @@ func TestRetryClaimsNoVerdict(t *testing.T) {
 		t.Errorf("the receipt speaks of an approval:\n%s", got)
 	}
 }
+
+func TestListByIDAndAfter(t *testing.T) {
+	st := newStore(t)
+	seed(t, st, "me", "my-box")
+	seed(t, st, "you", "other-box")
+	t.Setenv("PAGER_SESSION", "me")
+	for _, m := range []struct{ alias, body string }{{"my-box", "earlier"}, {"other-box", "elsewhere"}, {"my-box", "wanted\nsecond line"}, {"my-box", "later"}} {
+		if _, err := deliver.Send(t.Context(), st, deliver.SendRequest{Alias: m.alias, Body: m.body, Human: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := start(t, st)
+	call := func(args map[string]any) string {
+		t.Helper()
+		r := s.call(2, "tools/call", map[string]any{"name": "msg_list", "arguments": args})
+		if isError(t, r) {
+			t.Fatal(text(t, r))
+		}
+		return text(t, r)
+	}
+	for _, arg := range []map[string]any{{"id": 0}, {"after": -1}, {"id": 1.5}, {"id": "oops"}, {"after": nil}, {"id": 3, "after": 1}} {
+		r := s.call(3, "tools/call", map[string]any{"name": "msg_list", "arguments": arg})
+		if !isError(t, r) {
+			t.Errorf("accepted %v", arg)
+		}
+	}
+	if got := call(map[string]any{"id": 2}); got != "nothing here" {
+		t.Errorf("foreign: %s", got)
+	}
+	if got := call(map[string]any{"id": 3}); !strings.Contains(got, "[waiting]") || !strings.Contains(got, "wanted\n> second line") || strings.Contains(got, "earlier") || strings.Contains(got, "later") {
+		t.Errorf("id: %s", got)
+	}
+	if got := call(map[string]any{"after": 3, "waiting": true}); !strings.Contains(got, "later") || strings.Contains(got, "wanted") || strings.Contains(got, "earlier") {
+		t.Errorf("after: %s", got)
+	}
+	if got := call(map[string]any{"waiting": true}); !strings.Contains(got, "earlier") || strings.Contains(got, "wanted") || strings.Contains(got, "later") {
+		t.Errorf("remaining: %s", got)
+	}
+}

@@ -115,6 +115,8 @@ pager whoami                       # 내 세션과 내 이름
 | `pager send <이름> "…"` | 보내기 |
 | `pager send <이름>@<peer> "…"` | 다른 저장소의 세션에게 보내기 (relay가 실어 나른다) |
 | `pager ls` | 내 앞으로 온 것 |
+| `pager show 12` | 내 수신함의 12번 편지를 읽음 표시 없이 끝까지 보기 |
+| `pager ls --after 12` | 이 저장소에서 번호가 12보다 큰 편지만 보기 |
 | `pager ls --waiting` | 아직 아무도 챙기지 않은 것 |
 | `pager ls --json` | 앱이 읽을 수 있도록 본문 전체를 JSON으로 |
 | `pager read <id>` | 내 수신함의 메시지를 읽음으로 표시 |
@@ -152,6 +154,10 @@ codex  mcp add pager       -- pager mcp
 도구는 셋입니다. `msg_send`로 보내고, `msg_list`로 내 메일을 읽고, `msg_roster`로 보낼 상대를
 봅니다. 에이전트는 자기 이름은 훅에서 알지만 남의 이름은 받은 메일로만 알게 되므로 로스터가
 필요합니다.
+
+편지가 잘렸으면 해당 번호로 `msg_list(id=12)`를 호출합니다. 그 뒤에 온 편지는
+`msg_list(after=12)`, 아직 읽지 않은 편지는 `msg_list(waiting=true)`로 봅니다.
+조건을 생략하면 수신함 전체가 나옵니다.
 
 ## 다른 머신의 세션 (선택)
 

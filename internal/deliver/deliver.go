@@ -8,8 +8,10 @@ package deliver
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
+	"github.com/iMUngHee/pager/internal/approval"
 	"github.com/iMUngHee/pager/internal/display"
 	"github.com/iMUngHee/pager/internal/peers"
 )
@@ -41,6 +43,9 @@ func Render(b Batch) string {
 			sender = "unknown sender"
 		}
 		fmt.Fprintf(&sb, "\n[#%d] from %s\n", m.ID, sender)
+		if m.Seen {
+			sb.WriteString("  already read\n")
+		}
 		if line := m.Verdict.Line(m.OriginalRunes > 0); line != "" {
 			sb.WriteString("  " + line + "\n")
 		}
@@ -59,7 +64,7 @@ func Render(b Batch) string {
 			sb.WriteString("\n")
 		}
 		if m.OriginalRunes > 0 {
-			fmt.Fprintf(&sb, "  (truncated; the original was %d characters — read it whole with msg_list)\n", m.OriginalRunes)
+			fmt.Fprintf(&sb, "  (truncated, %d characters: pager show %d or msg_list(id=%d))\n", m.OriginalRunes, m.ID, m.ID)
 		}
 	}
 
@@ -85,33 +90,72 @@ func renderTail(b Batch) string {
 	return strings.Join(parts, ". ") + ".\n"
 }
 
-// selectWithinBudget picks the longest run of candidates that fits both the
-// byte budget and the batch count, truncating each body first.
-//
-// When even a single message exceeds the byte budget it is still sent. Holding
-// it back would be permanent: nothing about the next run would make it smaller,
-// so the message would wait forever while the budget silently swallowed it.
-func selectWithinBudget(candidates []Pending, expired int, lim Limits) (chosen []Pending, held int) {
-	if len(candidates) == 0 {
-		return nil, 0
-	}
-	truncated := make([]Pending, len(candidates))
-	for i, c := range candidates {
-		truncated[i] = truncateBody(c, lim.MaxBodyRunes)
-	}
+// Reserve room for five typical previews even in Korean. A long body must
+// never push another preview into the next turn just because it fits alone.
+const previewRunes = 80
 
-	best := 0
-	for k := 1; k <= len(truncated) && k <= lim.MaxBatch; k++ {
-		trial := Batch{Messages: truncated[:k], Held: len(truncated) - k, Expired: expired}
-		if len(Render(trial)) > lim.MaxInjectBytes {
-			break
+func selectWithinBudget(candidates []Pending, expired int, lim Limits) ([]Pending, int) {
+	type expansion struct{ index, bytes int }
+	var options []expansion
+	// The last message can be shorter than the "still waiting" notice it
+	// replaces. Only stop early if the messages alone are already too big.
+	var chosen []Pending
+	best, spare := 0, 0
+	for i, m := range candidates[:min(len(candidates), lim.MaxBatch)] {
+		preview, cost := previewCost(m, lim)
+		chosen = append(chosen, preview)
+		batch := Batch{Messages: chosen, Expired: expired, Held: len(candidates) - len(chosen)}
+		size := len(Render(batch))
+		if cost > 0 {
+			options = append(options, expansion{i, cost})
 		}
-		best = k
+		if size > lim.MaxInjectBytes {
+			if len(Render(Batch{Messages: chosen})) > lim.MaxInjectBytes {
+				break
+			}
+			continue
+		}
+		best, spare = len(chosen), lim.MaxInjectBytes-size
 	}
+	// Even a single oversized preview must get through or it will wait forever.
 	if best == 0 {
-		best = 1
+		best = min(len(chosen), 1)
 	}
-	return truncated[:best], len(truncated) - best
+	chosen = chosen[:best]
+	// Each expansion saves one lookup. Spending the smallest differences first
+	// fits the most whole bodies without changing the order in the inbox.
+	if len(options) > 0 && spare > 0 {
+		sort.SliceStable(options, func(i, j int) bool { return options[i].bytes < options[j].bytes })
+		for _, opt := range options {
+			if opt.bytes > spare {
+				break
+			}
+			if opt.index >= best {
+				continue
+			}
+			chosen[opt.index] = candidates[opt.index]
+			spare -= opt.bytes
+		}
+	}
+	return chosen, len(candidates) - best
+}
+
+// The size difference includes the lookup hint, quotation marks on extra
+// lines and any change to the approval line. A short cut can cost more
+// than the whole message. An explicit character limit always wins.
+func previewCost(m Pending, lim Limits) (Pending, int) {
+	if lim.MaxBodyRunes > 0 {
+		return truncateBody(m, lim.MaxBodyRunes), 0
+	}
+	preview := truncateBody(m, previewRunes)
+	if preview.OriginalRunes == 0 || len(m.Body) > lim.MaxInjectBytes {
+		return preview, 0
+	}
+	cost := len(Render(Batch{Messages: []Pending{m}})) - len(Render(Batch{Messages: []Pending{preview}}))
+	if cost <= 0 {
+		return m, 0
+	}
+	return preview, cost
 }
 
 // truncateBody cuts a body to maxRunes characters, recording the original
@@ -148,4 +192,43 @@ func ProvenanceLine(srcPeer, srcFrom string) string {
 		return "relayed from peer " + srcPeer + " — no reply address; answer in your own output"
 	}
 	return "relayed from peer " + srcPeer + " — reply to " + srcFrom + "@" + srcPeer
+}
+
+// WriteListing writes whole messages with the same provenance and approval
+// lines for MCP and the CLI. Terminal callers must also escape control codes.
+func WriteListing(sb *strings.Builder, messages []Listed, keys approval.Source) {
+	keys = approval.Once(keys)
+	for _, m := range messages {
+		// Lines after a body's first are prefixed so that no body text can
+		// stand where pager's own provenance line goes; the label is one line
+		// by construction. The provenance line sits directly under the line
+		// that names the sender, as in hook delivery, however long the body.
+		lines := display.BodyLines(m.Body)
+		fmt.Fprintf(sb, "#%d [%s] %s -> %s: %s\n", m.ID, m.State(), display.Label(m.Sender), display.Line(m.Alias), lines[0])
+		if m.PauseReason != "" {
+			sb.WriteString("  " + PauseSummary(m.PauseReason) + "\n")
+		}
+		if m.Kind != "update" {
+			fmt.Fprintf(sb, "  event: %s\n", display.Line(m.Kind))
+		}
+		if line := ProvenanceLine(m.SrcPeer, m.SrcFrom); line != "" {
+			sb.WriteString("  " + line + "\n")
+		}
+		verdict := m.Answer.Verdict(keys)
+		if line := verdict.Line(false); line != "" {
+			sb.WriteString("  " + line + "\n")
+		}
+		if verdict.Question != "" {
+			// The line above names the sender, the inbox and the start of the
+			// body without marks between them, so what was signed is shown
+			// again, whole and apart.
+			for _, line := range display.BodyLines(verdict.Question) {
+				sb.WriteString("? " + line + "\n")
+			}
+			lines = append(lines[:1:1], lines...)
+		}
+		for _, line := range lines[1:] {
+			sb.WriteString("> " + line + "\n")
+		}
+	}
 }

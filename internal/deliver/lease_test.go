@@ -109,6 +109,9 @@ func TestPolledMessageIsStillDelivered(t *testing.T) {
 		t.Fatalf("batch = %+v, want the polled message #%d — a poll must not "+
 			"suppress injection, because the context may have compacted since", batch.Messages, id)
 	}
+	if !strings.Contains(Render(batch), "already read") {
+		t.Error("a previously polled message looks new")
+	}
 	if _, err := ConfirmDelivery(ctx, st, "B", batch.Token); err != nil {
 		t.Fatalf("ConfirmDelivery: %v", err)
 	}
@@ -339,7 +342,7 @@ func TestBudgetHoldsBackWithoutStarving(t *testing.T) {
 	lim := DefaultLimits()
 	inboxSession(t, st, "B", "inboxB")
 
-	body := strings.Repeat("가", lim.MaxBodyRunes) // 280 runes, 840 bytes each
+	body := strings.Repeat("가", 280) // 840 bytes each
 	for range 20 {
 		queue(t, st, "inboxB", "@sender", body)
 	}
@@ -384,7 +387,8 @@ func TestBatchCountCapsBeforeBudget(t *testing.T) {
 
 func TestBodyTruncation(t *testing.T) {
 	st, _ := storetest.Open(t)
-	lim := DefaultLimits()
+	t.Setenv("PAGER_MAX_BODY_RUNES", "280")
+	lim := LimitsFromEnv()
 	inboxSession(t, st, "B", "inboxB")
 	queue(t, st, "inboxB", "@a", strings.Repeat("가", 400))
 
@@ -520,5 +524,50 @@ func TestClaimTransfersAutoName(t *testing.T) {
 	}
 	if len(waiting) != 1 {
 		t.Errorf("the claimant has %d messages waiting, want the 1 left behind", len(waiting))
+	}
+}
+
+func TestSpareRoomKeepsWholeBodies(t *testing.T) {
+	lim := DefaultLimits()
+	medium := Pending{ID: 7, Body: strings.Repeat("가", 400)}
+	huge := Pending{ID: 8, Body: strings.Repeat("가", 900)}
+	got, held := selectWithinBudget([]Pending{medium, huge}, 0, lim)
+	text := Render(Batch{Messages: got, Held: held})
+	if len(got) != 2 || held != 0 || len(text) > lim.MaxInjectBytes || got[0].Body != medium.Body || got[0].OriginalRunes != 0 || got[1].OriginalRunes != 900 {
+		t.Fatalf("batch size=%d held=%d bytes=%d, want the first body whole and a preview of the second", len(got), held, len(text))
+	}
+	if !strings.Contains(text, "pager show 8") || !strings.Contains(text, "msg_list(id=8)") || strings.Contains(text, "already read") {
+		t.Errorf("unexpected lookup hint or state: %s", text)
+	}
+}
+
+func TestLongMailDoesNotDisplaceAnotherPreview(t *testing.T) {
+	lim := DefaultLimits()
+	var row []Pending
+	for i := range lim.MaxBatch {
+		row = append(row, Pending{ID: int64(i + 1), Sender: "sender", Body: strings.Repeat("한", 700)})
+	}
+	got, held := selectWithinBudget(row, 0, lim)
+	if held != 0 || len(got) != len(row) || len(Render(Batch{Messages: got})) > lim.MaxInjectBytes {
+		t.Errorf("got %d previews and held %d", len(got), held)
+	}
+}
+
+func TestPreviewNeverCostsMoreThanTheBody(t *testing.T) {
+	lim := DefaultLimits()
+	row := []Pending{{ID: 1, Body: strings.Repeat("a", previewRunes+1)}, {ID: 2, Body: "next"}}
+	lim.MaxInjectBytes = len(Render(Batch{Messages: row}))
+	got, held := selectWithinBudget(row, 0, lim)
+	if held != 0 || len(got) != 2 || got[0].OriginalRunes != 0 {
+		t.Fatalf("a truncation notice displaced mail: %d held", held)
+	}
+}
+
+func TestSpendSpareBytesOnTheMostWholeMessages(t *testing.T) {
+	lim := DefaultLimits()
+	row := []Pending{{ID: 1, Body: strings.Repeat("a", 1400)}, {ID: 2, Body: strings.Repeat("a", 800)}, {ID: 3, Body: strings.Repeat("a", 800)}}
+	got, held := selectWithinBudget(row, 0, lim)
+	if held != 0 || len(got) != 3 || got[0].ID != 1 || got[0].OriginalRunes != 1400 || got[1].Body != row[1].Body || got[2].Body != row[2].Body {
+		t.Error("expected one preview then two full messages")
 	}
 }

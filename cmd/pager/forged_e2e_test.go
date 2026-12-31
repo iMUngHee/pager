@@ -62,6 +62,7 @@ func TestNoStoredTextLooksLikeAnApproval(t *testing.T) {
 			}
 		}
 		for _, args := range [][]string{
+			{"show", "2", "--session", "a"},
 			{"who", "--all"}, {"ls", "--session", "a"}, {"whoami", "--session", "a"}, {"inbox"}, {"peer", "ls"}, ask,
 			{"send", "other", "hi", "--session", "a"}, {"send", "me", "hi", "--session", "a"},
 		} {

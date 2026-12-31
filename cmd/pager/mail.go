@@ -133,6 +133,31 @@ func parseReply(question, decision string, signedAt int64, signature string) (de
 	return r, nil
 }
 
+func messageID(raw string) (int64, error) {
+	id, err := strconv.ParseInt(strings.TrimPrefix(raw, "#"), 10, 64)
+	if err != nil || id < 1 {
+		return 0, fmt.Errorf("%q is not a message id", raw)
+	}
+	return id, nil
+}
+
+func show(args []string) error {
+	fs := flag.NewFlagSet("show", flag.ContinueOnError)
+	session := fs.String("session", "", "session id to list for")
+	asJSON := fs.Bool("json", false, "print a one-message JSON array")
+	if err := fs.Parse(permute(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: pager show <id> [--json] [--session <id>]")
+	}
+	id, err := messageID(fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	return printMail(*session, deliver.Selection{ID: id}, *asJSON)
+}
+
 // list shows what is addressed to this session.
 func list(args []string) error {
 	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
@@ -140,10 +165,26 @@ func list(args []string) error {
 	waiting := fs.Bool("waiting", false, "show only messages not delivered yet")
 	expired := fs.Bool("expired", false, "show only messages past the automatic delivery window")
 	asJSON := fs.Bool("json", false, "print whole messages as a JSON array")
+	var after int64
+	fs.Func("after", "show messages newer than this local id", func(raw string) error {
+		n, err := strconv.ParseInt(strings.TrimPrefix(raw, "#"), 10, 64)
+		if err != nil || n < 0 {
+			return fmt.Errorf("expected a non-negative message number, got %q", raw)
+		}
+		after = n
+		return nil
+	})
 	if err := fs.Parse(permute(fs, args)); err != nil {
 		return err
 	}
 
+	if fs.NArg() != 0 {
+		return errors.New("use pager show <id> for a single message")
+	}
+	return printMail(*session, deliver.Selection{Filter: deliver.FilterFrom(*waiting, *expired), After: after}, *asJSON)
+}
+
+func printMail(session string, sel deliver.Selection, asJSON bool) error {
 	ctx := context.Background()
 	st, err := openStore(ctx)
 	if err != nil {
@@ -151,15 +192,18 @@ func list(args []string) error {
 	}
 	defer st.Close()
 
-	id, err := resolveSession(ctx, st, *session)
+	id, err := resolveSession(ctx, st, session)
 	if err != nil {
 		return err
 	}
-	messages, err := deliver.List(ctx, st, id, deliver.FilterFrom(*waiting, *expired), deliver.LimitsFromEnv())
+	messages, err := deliver.ListMatching(ctx, st, id, sel, deliver.LimitsFromEnv())
 	if err != nil {
 		return err
 	}
-	if *asJSON {
+	if sel.ID != 0 && len(messages) == 0 {
+		return fmt.Errorf("message #%d not found in this inbox", sel.ID)
+	}
+	if asJSON {
 		return printJSON(newListedJSON(messages))
 	}
 	if len(messages) == 0 {
@@ -167,6 +211,16 @@ func list(args []string) error {
 		return nil
 	}
 
+	if sel.ID != 0 {
+		var sb strings.Builder
+		deliver.WriteListing(&sb, messages, approvalKeys)
+		for line := range strings.SplitSeq(strings.TrimSuffix(sb.String(), "\n"), "\n") {
+			if _, err := fmt.Println(display.Line(line)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tINBOX\tFROM\tSTATE\tBODY")
 	for _, m := range messages {
@@ -199,9 +253,9 @@ func read(args []string) error {
 	}
 	ids := make([]int64, fs.NArg())
 	for i, arg := range fs.Args() {
-		id, err := strconv.ParseInt(strings.TrimPrefix(arg, "#"), 10, 64)
-		if err != nil || id < 1 {
-			return fmt.Errorf("%q is not a message id", arg)
+		id, err := messageID(arg)
+		if err != nil {
+			return err
 		}
 		ids[i] = id
 	}

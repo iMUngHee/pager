@@ -1034,3 +1034,36 @@ func TestAutomationTimerSend(t *testing.T) {
 		t.Fatalf("refusal inserted mail: %s", out)
 	}
 }
+
+func TestShowAndAfter(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PAGER_DB", filepath.Join(dir, "msg.db"))
+	for _, session := range []string{"a", "b"} {
+		mustRun(t, "attach", "--session", session, "--tool", "claude", "--root", dir)
+		mustRun(t, "alias", session+"-box", "--session", session)
+	}
+	mustRun(t, "send", "--human", "a-box", "early")
+	mustRun(t, "send", "--human", "b-box", "elsewhere")
+	mustRun(t, "send", "--human", "a-box", "late\nlast\x1b[2J")
+	out := mustRun(t, "show", "#3", "--session", "a")
+	if !strings.Contains(out, "late\n> last\\u001b[2J") || strings.Contains(out, "early") {
+		t.Fatalf("show = %q", out)
+	}
+	before := mustRun(t, "ls", "--json", "--session", "a", "--waiting")
+	var rows []listedJSON
+	if err := json.Unmarshal([]byte(before), &rows); err != nil || len(rows) != 2 {
+		t.Fatalf("show consumed mail: %v %s", err, before)
+	}
+	after := mustRun(t, "ls", "--session", "a", "--after", "#1", "--waiting", "--json")
+	if err := json.Unmarshal([]byte(after), &rows); err != nil || len(rows) != 1 || rows[0].ID != 3 || rows[0].Body != "late\nlast\x1b[2J" {
+		t.Fatalf("after = %s (%v)", after, err)
+	}
+	if single := mustRun(t, "show", "3", "--session", "a", "--json"); single != after {
+		t.Errorf("show JSON differs: %s", single)
+	}
+	for _, args := range [][]string{{"show", "2"}, {"show", "99"}, {"show", "0"}, {"show", "1", "2"}, {"ls", "--after", "invalid"}, {"ls", "--after", "-1"}} {
+		if out, err := capture(t, "", append(args, "--session", "a")...); err == nil || out != "" {
+			t.Errorf("unexpected mail for %q: %q, %v", args, out, err)
+		}
+	}
+}

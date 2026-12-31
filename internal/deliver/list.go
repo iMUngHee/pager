@@ -137,6 +137,20 @@ func FilterFrom(waiting, expired bool) Filter {
 
 // List returns the messages addressed to a session's inboxes, narrowed by f.
 func List(ctx context.Context, st *store.Store, session string, f Filter, lim Limits) ([]Listed, error) {
+	return ListMatching(ctx, st, session, Selection{Filter: f}, lim)
+}
+
+// Selection narrows a session's mail by state and local message number.
+// Zero leaves the corresponding number unrestricted.
+type Selection struct {
+	Filter Filter
+	ID     int64
+	After  int64
+}
+
+// ListMatching keeps the session and relay boundaries in the same query as
+// the number check, even when a caller knows another inbox's message ID.
+func ListMatching(ctx context.Context, st *store.Store, session string, sel Selection, lim Limits) ([]Listed, error) {
 	windowStart := st.Now() - lim.InjectTTL.Milliseconds()
 
 	query := `
@@ -156,7 +170,15 @@ func List(ctx context.Context, st *store.Store, session string, f Filter, lim Li
 		       ` + answerJoin + `
 		 WHERE a.session_id = ?`
 	args := []any{windowStart, session}
-	switch f {
+	if sel.ID != 0 {
+		query += " AND m.id = ?"
+		args = append(args, sel.ID)
+	}
+	if sel.After != 0 {
+		query += " AND m.id > ?"
+		args = append(args, sel.After)
+	}
+	switch sel.Filter {
 	case FilterWaiting:
 		query += " AND " + undealtWith
 	case FilterExpired:
