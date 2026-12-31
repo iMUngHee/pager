@@ -703,8 +703,9 @@ whether anything is waiting. `relay wait` lets it hold one command open instead:
 ssh vm pager relay wait --peer laptop    # prints ready, or timeout
 ```
 
-Once a second it checks, with one indexed lookup, whether mail for the peer is
-waiting to leave. It prints one LF-terminated line: `ready` as soon as some is,
+It checks for outgoing mail with one indexed lookup at startup, on write
+notifications from SQLite’s write-ahead log and at least once a second even
+if notifications are unavailable. It prints one LF-terminated line: `ready` as soon as some is,
 or `timeout` once `--timeout` has passed (a Go duration, 1s–1h, default 5m,
 counted from the start). The answer is advisory: `relay out` still decides what
 is sent.

@@ -11,7 +11,7 @@ import (
 	"github.com/iMUngHee/pager/internal/store"
 )
 
-// waitTick is how often relay wait looks.
+// waitTick is the fallback when a write goes unnoticed.
 const waitTick = time.Second
 
 // waitQuery answers, in one statement, whether peer is registered and whether
@@ -33,7 +33,9 @@ func wait(ctx context.Context, st *store.Store, peer string, deadline time.Time,
 	if err != nil {
 		return &ExitError{Code: 2, Err: err}
 	}
-	answer, err := deliver.Await(ctx, deadline, tick, func(ctx context.Context) (bool, error) {
+	hints, stop := st.WatchWrites()
+	defer stop()
+	answer, err := deliver.Await(ctx, deadline, tick, hints, func(ctx context.Context) (bool, error) {
 		var known, waiting bool
 		if err := st.QueryRowContext(ctx, waitQuery, name).Scan(&known, &waiting); err != nil {
 			return false, &ExitError{Code: 1, Err: fmt.Errorf("read outbound mail: %w", err)}

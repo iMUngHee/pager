@@ -18,6 +18,19 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.15.3 — 2026-12-31
+
+### Changed
+
+- `pager relay wait` now checks for outgoing mail when the operating system
+  reports writes to the SQLite log. The one-second check remains in place
+  when notifications are missing or unavailable.
+
+### Upgrading
+
+The database and relay format are unchanged. Running sessions can stay
+open. Each side picks up faster notifications on its next relay wait.
+
 ## 0.15.2 — 2026-12-31
 
 ### Changed

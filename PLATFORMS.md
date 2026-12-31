@@ -134,3 +134,10 @@ Windows 11 26300 x64, Go 1.27.5, 2026-12-26, on scratch stores and an isolated
 - Linux amd64: exercised the CLI and MCP over stdio on an isolated database.
   Checked Unicode counts, full delivery, retries and machine-readable output.
 - macOS arm64 and Windows amd64: local cross-vet only. Native tests run in CI.
+
+## Relay wake-up (0.15.3)
+
+On Linux, a second connection wrote to a watched database and two separate
+pager processes relayed mail both ways between temporary homes, including
+an older peer. Native macOS and Windows watcher checks run in CI. This did
+not exercise network filesystems or a sleeping laptop.

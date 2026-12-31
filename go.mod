@@ -7,6 +7,7 @@ toolchain go1.27.5
 require (
 	github.com/Microsoft/go-winio v0.6.4
 	github.com/coder/websocket v1.8.17
+	github.com/fsnotify/fsnotify v1.10.1
 	github.com/mark3labs/mcp-go v1.10.0
 	golang.org/x/sys v0.51.0
 	modernc.org/sqlite v1.64.0

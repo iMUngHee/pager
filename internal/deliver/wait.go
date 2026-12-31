@@ -33,7 +33,7 @@ const newMailQuery = `
 // lets an app wait while mail it already shows stays unanswered. Ids are given
 // out in commit order and never reused, so none is passed over.
 func WaitNew(ctx context.Context, st *store.Store, session string, after int64, deadline time.Time) (string, error) {
-	return Await(ctx, deadline, newMailTick, func(ctx context.Context) (bool, error) {
+	return Await(ctx, deadline, newMailTick, nil, func(ctx context.Context) (bool, error) {
 		var found bool
 		if err := st.QueryRowContext(ctx, newMailQuery, session, after).Scan(&found); err != nil {
 			return false, fmt.Errorf("look for new mail: %w", err)
@@ -42,14 +42,14 @@ func WaitNew(ctx context.Context, st *store.Store, session string, after int64, 
 	})
 }
 
-// Await calls look every tick until it reports true (Ready) or deadline passes
+// Await calls look on a hint or every tick until it reports true (Ready) or deadline passes
 // (Timeout). The first look comes before either. When ctx ends and there is
 // nothing to report, nobody is listening any more: it answers "" without an error.
 //
 // SQLite tells a process nothing about what another one wrote, so looking again
 // is the only way. Nothing is held between looks: a long wait keeps no
 // transaction open.
-func Await(ctx context.Context, deadline time.Time, tick time.Duration, look func(context.Context) (bool, error)) (string, error) {
+func Await(ctx context.Context, deadline time.Time, tick time.Duration, hints <-chan struct{}, look func(context.Context) (bool, error)) (string, error) {
 	for {
 		// A hang-up does not cut a look short: whether it came just before or
 		// just after the mail would otherwise decide the answer by chance.
@@ -72,6 +72,8 @@ func Await(ctx context.Context, deadline time.Time, tick time.Duration, look fun
 		case <-ctx.Done():
 			t.Stop()
 			return "", nil
+		case <-hints:
+			t.Stop()
 		case <-t.C:
 		}
 	}
