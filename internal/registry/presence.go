@@ -50,6 +50,9 @@ const (
 	// nobody is home on no evidence hides a live notification. Only a probe
 	// that actually answered can move a target out of this state.
 	PresenceHeld
+
+	// PresenceHuman is a personal inbox with no agent host to wake.
+	PresenceHuman
 )
 
 // PresenceOf reports what is behind a resolved target.
@@ -64,6 +67,9 @@ func PresenceOf(ctx context.Context, st *store.Store, t Target, probe presence.P
 	}
 	if !ok {
 		return PresenceUnheld, nil
+	}
+	if s.Tool == store.ToolHuman {
+		return PresenceHuman, nil
 	}
 	if presence.Classify(s, probe(ctx, s), st.Now(), store.DefaultStale).Gone {
 		return PresenceStranded, nil
@@ -87,6 +93,8 @@ func PresenceOf(ctx context.Context, st *store.Store, t Target, probe presence.P
 func (p Presence) Note(alias string) string {
 	alias = display.Line(alias)
 	switch p {
+	case PresenceHuman:
+		return "note: " + alias + " is a person's inbox — nothing to wake; they read it when they look"
 	case PresenceUnheld:
 		return "note: nothing holds " + alias + " — the message waits until a session claims that name"
 	case PresenceStranded:

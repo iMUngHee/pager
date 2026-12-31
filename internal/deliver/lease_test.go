@@ -571,3 +571,16 @@ func TestSpendSpareBytesOnTheMostWholeMessages(t *testing.T) {
 		t.Error("expected one preview then two full messages")
 	}
 }
+
+func TestLateConfirmationBeforeReclaim(t *testing.T) {
+	st, clock := storetest.Open(t)
+	inboxSession(t, st, "B", "inboxB")
+	queue(t, st, "inboxB", "sender", "body")
+	lim := DefaultLimits()
+	batch := collect(t, st, "B", lim)
+	clock.Advance(lim.Lease + time.Second)
+	got, err := ConfirmDelivery(t.Context(), st, "B", batch.Token)
+	if err != nil || got.Delivered != 1 || !got.CausalMoved {
+		t.Fatalf("late confirmation = %+v, %v", got, err)
+	}
+}

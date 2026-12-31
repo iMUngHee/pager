@@ -279,6 +279,19 @@ type Confirmation struct {
 	CausalMoved bool  // whether the recipient's causal representative advanced
 }
 
+// Claim stamps the token and expiration together. Seeking past NULL in
+// messages_lease skips every unclaimed message, including outbound mail.
+// An expired lease still counts until another claim replaces its token.
+const claimed = "claim_expires_at IS NOT NULL AND claim_token = ? AND delivered_at IS NULL"
+
+const representativeQuery = `
+	SELECT id, COALESCE(delivery_seq, 0), COALESCE(claim_epoch, 0) FROM messages
+	 WHERE ` + claimed + `
+	 ORDER BY hop DESC, id DESC
+	 LIMIT 1`
+
+const confirmQuery = "UPDATE messages SET delivered_at = ? WHERE " + claimed
+
 // ConfirmDelivery marks every message claimed under token as delivered and,
 // when the claim is still causally current, advances the session's causal
 // representative.
@@ -308,11 +321,7 @@ func ConfirmDelivery(ctx context.Context, st *store.Store, session, token string
 	var out Confirmation
 	err := st.WriteTx(ctx, func(ctx context.Context, c *sql.Conn) error {
 		var repID, repSeq, epoch int64
-		err := c.QueryRowContext(ctx, `
-			SELECT id, COALESCE(delivery_seq, 0), COALESCE(claim_epoch, 0) FROM messages
-			 WHERE claim_token = ? AND delivered_at IS NULL
-			 ORDER BY hop DESC, id DESC
-			 LIMIT 1`, token).Scan(&repID, &repSeq, &epoch)
+		err := c.QueryRowContext(ctx, representativeQuery, token).Scan(&repID, &repSeq, &epoch)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil // nothing outstanding under this token
 		}
@@ -320,9 +329,7 @@ func ConfirmDelivery(ctx context.Context, st *store.Store, session, token string
 			return fmt.Errorf("read claimed batch: %w", err)
 		}
 
-		res, err := c.ExecContext(ctx,
-			"UPDATE messages SET delivered_at = ? WHERE claim_token = ? AND delivered_at IS NULL",
-			st.Now(), token)
+		res, err := c.ExecContext(ctx, confirmQuery, st.Now(), token)
 		if err != nil {
 			return fmt.Errorf("mark delivered: %w", err)
 		}

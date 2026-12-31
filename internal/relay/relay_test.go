@@ -1547,3 +1547,36 @@ func TestAckOnlyLearnsFromAnOutstandingRecord(t *testing.T) {
 		t.Fatalf("max_v = %d after downgrade", got)
 	}
 }
+
+func TestOutResolvesSendersPerSnapshot(t *testing.T) {
+	a, _ := pair(t)
+	session(t, a, "first", "one")
+	session(t, a, "second", "two")
+	for _, id := range []string{"first", "second", "", "first"} {
+		sendRemote(t, a, id, "box", "body")
+	}
+	for _, want := range []string{"one", "renamed"} {
+		if want == "renamed" {
+			if _, err := a.st.Exec(t.Context(), "UPDATE aliases SET alias = 'renamed' WHERE session_id = 'first'"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		batch := lines(out(t, a))
+		if len(batch) != 4 {
+			t.Fatalf("got %d records, want 4", len(batch))
+		}
+		for i, name := range []string{want, "two", "", want} {
+			var r Record
+			if err := json.Unmarshal(batch[i], &r); err != nil {
+				t.Fatal(err)
+			}
+			if name == "" {
+				if r.From != nil || r.Tool != "" {
+					t.Fatal("human inherited an agent address")
+				}
+			} else if r.From == nil || *r.From != name || r.Tool != "claude" {
+				t.Errorf("record %d: want %q on claude, got %s", i, name, batch[i])
+			}
+		}
+	}
+}

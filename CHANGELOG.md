@@ -18,6 +18,24 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.15.1 — 2026-12-31
+
+### Changed
+
+- Hooks confirm a delivery by looking only at stamped leases. Unclaimed
+  mail in other inboxes no longer adds two scans to each confirmation.
+  An expired lease still works until another hook claims the message.
+- `pager inbox` counts from the index of undelivered messages. A local
+  send reads the recipient's tool and presence in one lookup.
+- `pager relay out` resolves each sender once per batch and writes Unicode
+  escapes directly. The ASCII JSON lines are byte-for-byte compatible.
+
+### Upgrading
+
+Schema 8 and the relay protocol are unchanged. Running sessions can keep
+using the same database. Restart long-running MCP servers to pick up the
+updated send path.
+
 ## 0.15.0 — 2026-12-31
 
 ### Added

@@ -145,3 +145,17 @@ func TestCodexSharedHostGoneDoesNotStrandThread(t *testing.T) {
 		}
 	}
 }
+
+func TestHumanInboxNeedsNoHostProbe(t *testing.T) {
+	st, _ := storetest.Open(t)
+	if err := st.RecordSession(t.Context(), store.SessionRecord{ID: "person", Tool: store.ToolHuman, Root: workspace}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := PresenceOf(t.Context(), st, Target{SessionID: "person"}, func(context.Context, presence.Session) presence.Evidence {
+		t.Error("probed a person for an agent host")
+		return presence.Evidence{}
+	})
+	if err != nil || !strings.Contains(got.Note("box"), "person's inbox") {
+		t.Errorf("presence %v, err %v", got, err)
+	}
+}

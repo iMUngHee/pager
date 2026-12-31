@@ -168,3 +168,19 @@ func TestLineReaderStopsReadingAtTheBound(t *testing.T) {
 		t.Errorf("read %d bytes before refusing a line bounded at %d", src.n, MaxLine)
 	}
 }
+
+func TestEscapeNonASCIIWireBytes(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"plain", "plain"},
+		{"\u0080\u07ff\u0800\uffff", `\u0080\u07ff\u0800\uffff`},
+		{"x\U00010000가\U0010ffffz", `x\ud800\udc00\uac00\udbff\udfffz`},
+	} {
+		if got := string(escapeNonASCII([]byte(tc.input))); got != tc.want {
+			t.Errorf("escapeNonASCII(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+	ascii := []byte("ASCII record")
+	if got := testing.AllocsPerRun(100, func() { _ = escapeNonASCII(ascii) }); got != 0 {
+		t.Errorf("ASCII-only escape allocated %v times, want 0", got)
+	}
+}

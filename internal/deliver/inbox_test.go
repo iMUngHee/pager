@@ -1,6 +1,7 @@
 package deliver
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/iMUngHee/pager/internal/store"
@@ -147,5 +148,12 @@ func TestInboxesOrdersByAlias(t *testing.T) {
 		if order[i] != want[i] {
 			t.Fatalf("listed %v, want %v", order, want)
 		}
+	}
+}
+
+func TestInboxesSkipsDeliveredHistory(t *testing.T) {
+	st, _ := storetest.Open(t)
+	if plan := queryPlan(t, st, inboxesQuery); !strings.Contains(plan, "messages_lease") {
+		t.Errorf("inbox count should only visit undelivered rows:\n%s", plan)
 	}
 }

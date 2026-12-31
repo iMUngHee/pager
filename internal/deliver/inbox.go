@@ -30,6 +30,18 @@ type Inbox struct {
 	HostStart int64
 }
 
+// Without the partial index SQLite can walk the entire delivered history
+// in alias order just to avoid sorting the few names with mail waiting.
+const inboxesQuery = `
+SELECT m.alias, COUNT(m.id),
+       COALESCE(a.session_id, ''), COALESCE(s.host_pid, 0), COALESCE(s.host_start, 0)
+  FROM messages m INDEXED BY messages_lease
+  JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
+  LEFT JOIN sessions s ON s.session_id = a.session_id
+ WHERE ` + undealtWith + `
+ GROUP BY m.alias
+ ORDER BY m.alias`
+
 // Inboxes reports every alias with mail waiting in it, alphabetically.
 //
 // This is the whole-store view that per-session listing cannot give: List is
@@ -50,15 +62,7 @@ type Inbox struct {
 // what makes claim possible at all — and mail sitting in an inbox whose holder
 // is gone is exactly the case worth surfacing, not the one to drop.
 func Inboxes(ctx context.Context, st *store.Store) ([]Inbox, error) {
-	rows, err := st.QueryContext(ctx, `
-		SELECT m.alias, COUNT(m.id),
-		       COALESCE(a.session_id, ''), COALESCE(s.host_pid, 0), COALESCE(s.host_start, 0)
-		  FROM messages m
-		  JOIN aliases a ON a.alias = m.alias AND m.dst_peer IS NULL
-		  LEFT JOIN sessions s ON s.session_id = a.session_id
-		 WHERE `+undealtWith+`
-		 GROUP BY m.alias
-		 ORDER BY m.alias`)
+	rows, err := st.QueryContext(ctx, inboxesQuery)
 	if err != nil {
 		return nil, fmt.Errorf("list inboxes: %w", err)
 	}

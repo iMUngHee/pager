@@ -97,7 +97,15 @@ func TestWaitNewAnswersMailBeforeAHangUp(t *testing.T) {
 // is ever delivered, so all of it is in the range the index starts from.
 func TestWaitNewReadsNoOldMail(t *testing.T) {
 	st, _ := storetest.Open(t)
-	rows, err := st.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+newMailQuery, "P", 0)
+	plan := queryPlan(t, st, newMailQuery, "P", 0)
+	if want := "messages_pending (alias=? AND delivered_at=? AND rowid>?)"; !strings.Contains(plan, want) {
+		t.Errorf("the look does not start after the cursor, want %q in:\n%s", want, plan)
+	}
+}
+
+func queryPlan(t *testing.T, st *store.Store, query string, args ...any) string {
+	t.Helper()
+	rows, err := st.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +119,8 @@ func TestWaitNewReadsNoOldMail(t *testing.T) {
 		}
 		plan += detail + "\n"
 	}
-	if want := "messages_pending (alias=? AND delivered_at=? AND rowid>?)"; !strings.Contains(plan, want) {
-		t.Errorf("the look does not start after the cursor, want %q in:\n%s", want, plan)
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
+	return plan
 }

@@ -146,15 +146,6 @@ func send(ctx context.Context, st *store.Store, req Request, on hosts) (Result, 
 		return res, nil
 	}
 
-	holderTool, err := registry.ToolOf(ctx, st, found.SessionID)
-	if err != nil {
-		return res, err
-	}
-	if holderTool == store.ToolHuman {
-		res.Lines = append(res.Lines, "note: "+display.Line(found.Alias)+" is a person's inbox — nothing to wake; they read it when they look")
-		return res, nil
-	}
-
 	// Who is behind the name decides what the sender is told. With nobody
 	// holding it there is nothing to poke; a stranded holder is still tried,
 	// for the reason given where the poke's outcome is read.
@@ -163,7 +154,7 @@ func send(ctx context.Context, st *store.Store, req Request, on hosts) (Result, 
 		return res, err
 	}
 	note := behind.Note(found.Alias)
-	if behind == registry.PresenceUnheld {
+	if behind == registry.PresenceUnheld || behind == registry.PresenceHuman {
 		res.Lines = append(res.Lines, note)
 		return res, nil
 	}

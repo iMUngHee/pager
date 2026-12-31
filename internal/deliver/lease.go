@@ -248,17 +248,11 @@ func Claim(ctx context.Context, st *store.Store, session string, ids []int64, li
 		// The increased value is the top of the reserved range, so the range is
 		// (base-n, base]. Two runs reserving at once get disjoint ranges
 		// because the update is atomic.
-		var base int64
+		var base, epoch int64
 		if err := c.QueryRowContext(ctx,
-			"UPDATE sessions SET seq_cursor = seq_cursor + ? WHERE session_id = ? RETURNING seq_cursor",
-			len(valid), session).Scan(&base); err != nil {
+			"UPDATE sessions SET seq_cursor = seq_cursor + ? WHERE session_id = ? RETURNING seq_cursor, causal_epoch",
+			len(valid), session).Scan(&base, &epoch); err != nil {
 			return fmt.Errorf("reserve sequence range: %w", err)
-		}
-
-		var epoch int64
-		if err := c.QueryRowContext(ctx,
-			"SELECT causal_epoch FROM sessions WHERE session_id = ?", session).Scan(&epoch); err != nil {
-			return fmt.Errorf("read causal epoch: %w", err)
 		}
 
 		for i, id := range valid {

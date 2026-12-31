@@ -60,8 +60,8 @@ func claimBatch(t *testing.T, st *store.Store, session, token string, ids []int6
 	for i, id := range ids {
 		seq := base - int64(len(ids)) + int64(i) + 1
 		if _, err := st.DB().ExecContext(ctx, `
-			UPDATE messages SET claim_token = ?, claim_epoch = ?, delivery_seq = ?, claimed_at = ?
-			 WHERE id = ?`, token, epoch, seq, st.Now(), id); err != nil {
+			UPDATE messages SET claim_token = ?, claim_epoch = ?, delivery_seq = ?, claimed_at = ?, claim_expires_at = ?
+			 WHERE id = ?`, token, epoch, seq, st.Now(), st.Now()+DefaultLimits().Lease.Milliseconds(), id); err != nil {
 			t.Fatalf("stamp claim on %d: %v", id, err)
 		}
 	}
@@ -565,5 +565,14 @@ func TestAutomationNameBoundaries(t *testing.T) {
 				t.Fatalf("invalid producer %q accepted", name)
 			}
 		})
+	}
+}
+
+func TestConfirmationSkipsUnclaimedMail(t *testing.T) {
+	st, _ := storetest.Open(t)
+	for _, plan := range []string{queryPlan(t, st, representativeQuery, "token"), queryPlan(t, st, confirmQuery, 1, "token")} {
+		if !strings.Contains(plan, "SEARCH messages USING INDEX messages_lease") {
+			t.Errorf("confirmation should seek to stamped leases:\n%s", plan)
+		}
 	}
 }

@@ -120,3 +120,11 @@ Windows 11 26300 x64, Go 1.27.5, 2026-12-26, on scratch stores and an isolated
   rendering and concurrent writes on isolated stores. Replayed delivery
   sizes with synthetic text. No live session was used as a test recipient.
 - macOS arm64 and Windows amd64: local cross-vet only. Native checks run in CI.
+
+## Delivery and relay costs (0.15.1)
+
+- Linux amd64: compared CLI send, hook delivery, inbox counts and relay output
+  on isolated database copies with a concurrent writer and wake disabled.
+  Compared exported messages and outgoing relay bytes against 0.15.0. No live
+  peer was contacted. Timings cover local processing only.
+- macOS arm64 and Windows amd64: local cross-vet only. Native tests run in CI.

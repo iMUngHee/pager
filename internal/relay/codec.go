@@ -46,23 +46,38 @@ func writeLine(w io.Writer, v any) error {
 // by U+FFFD — and non-ASCII bytes can only occur inside string literals, where
 // a \u escape means the same thing, so the rewrite never changes the value.
 func escapeNonASCII(b []byte) []byte {
-	out := make([]byte, 0, len(b))
-	for len(b) > 0 {
+	i := 0
+	for i < len(b) && b[i] < utf8.RuneSelf {
+		i++
+	}
+	if i == len(b) {
+		return b
+	}
+	// A three-byte UTF-8 rune takes six bytes in the ASCII stream.
+	out := make([]byte, i, i+2*(len(b)-i))
+	copy(out, b[:i])
+	for b = b[i:]; len(b) > 0; {
 		if b[0] < utf8.RuneSelf {
 			out = append(out, b[0])
 			b = b[1:]
 			continue
 		}
 		r, size := utf8.DecodeRune(b)
-		if r > 0xFFFF {
+		if r > 0xffff {
 			hi, lo := utf16.EncodeRune(r)
-			out = fmt.Appendf(out, `\u%04x\u%04x`, hi, lo)
-		} else {
-			out = fmt.Appendf(out, `\u%04x`, r)
+			out = appendEscape(out, hi)
+			r = lo
 		}
+		out = appendEscape(out, r)
 		b = b[size:]
 	}
 	return out
+}
+
+// appendEscape writes one UTF-16 code unit in JSON's six-byte notation.
+func appendEscape(out []byte, r rune) []byte {
+	const hex = "0123456789abcdef"
+	return append(out, '\\', 'u', hex[r>>12], hex[(r>>8)&15], hex[(r>>4)&15], hex[r&15])
 }
 
 // byteOrderMark is UTF-8's. A reader skips a run of up to maxLeadingMarks of

@@ -90,33 +90,35 @@ func Out(ctx context.Context, st *store.Store, peer string, limit int, w io.Writ
 			return fmt.Errorf("read outbound mail: %w", err)
 		}
 
-		// The reply address is the name the sender holds now, else its
-		// session id, which the sending store can still resolve. A send with
-		// no session has no reply address at all.
+		// Reply addresses are current for this snapshot only. Resolve each
+		// sender once, even when a backlog contains many of their messages.
+		type address struct {
+			from *string
+			tool string
+		}
+		senders := make(map[string]address)
 		for _, r := range pending {
 			if r.sender != "" {
-				from, err := registry.PrimaryAlias(ctx, c, r.sender)
-				if err != nil {
-					return fmt.Errorf("read sender alias: %w", err)
+				addr, ok := senders[r.sender]
+				if !ok {
+					from, err := registry.SenderLabel(ctx, c, r.sender)
+					if err != nil {
+						return fmt.Errorf("read sender alias: %w", err)
+					}
+					tool, err := registry.ToolOf(ctx, c, r.sender)
+					if err != nil {
+						return fmt.Errorf("read sender tool: %w", err)
+					}
+					// Omit fields the receiver would drop to respect the line bound.
+					if len(from) <= maxFrom {
+						addr.from = &from
+					}
+					if len(tool) <= maxTool {
+						addr.tool = tool
+					}
+					senders[r.sender] = addr
 				}
-				if from == "" {
-					from = r.sender
-				}
-				// A name the receiver would drop anyway is not sent, which also
-				// keeps an overlong alias from swelling the record.
-				if len(from) <= maxFrom {
-					r.rec.From = &from
-				}
-				tool, err := registry.ToolOf(ctx, c, r.sender)
-				if err != nil {
-					return fmt.Errorf("read sender tool: %w", err)
-				}
-				// Bounded like every other field, so no record can outgrow
-				// the reader's line bound: a host name longer than the
-				// receiver keeps is not sent.
-				if len(tool) <= maxTool {
-					r.rec.Tool = tool
-				}
+				r.rec.From, r.rec.Tool = addr.from, addr.tool
 			}
 			records = append(records, r.rec)
 		}
