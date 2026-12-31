@@ -424,3 +424,32 @@ func TestSendObservesThreadsOnlyForAQuietFragment(t *testing.T) {
 		}
 	}
 }
+
+func TestBriefAdviceSkipsPersonalAndRemoteMail(t *testing.T) {
+	st, _ := storetest.Open(t)
+	named(t, st, "writer", "writer-box", "")
+	if err := st.RecordSession(t.Context(), store.SessionRecord{ID: "operator", Tool: store.ToolHuman, Root: workspace}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := registry.SetAlias(t.Context(), st, "inbox", "operator"); err != nil || !ok {
+		t.Fatalf("inbox: %v, %v", ok, err)
+	}
+	if _, err := peers.Add(t.Context(), st, "vm", otherStore); err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range []Request{
+		{Sender: "writer", Target: "inbox"},
+		{Sender: "operator", Target: "writer-box"},
+		{Sender: "writer", Target: "room@vm"},
+		{Sender: "writer", Target: "writer-box", ApprovalWanted: true},
+	} {
+		req.Body = strings.Repeat("x", 501)
+		got, err := send(t.Context(), st, req, machine("live", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.advice != "" {
+			t.Errorf("%s to %s: unexpected advice %q", req.Sender, req.Target, got.advice)
+		}
+	}
+}

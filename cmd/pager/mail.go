@@ -25,6 +25,11 @@ import (
 // who is behind the name — is dispatch.Send, shared with the MCP server.
 func send(args []string) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "Usage: pager send <target> <body> [flags]")
+		fmt.Fprintln(fs.Output(), dispatch.AgentWritingGuide)
+		fs.PrintDefaults()
+	}
 	session := fs.String("session", "", "sending session id")
 	human := fs.Bool("human", false, "assert this send is operator-initiated, not agent-initiated")
 	automation := fs.String("automation", "", "local send-only automation name; no session registration")
@@ -100,10 +105,7 @@ func send(args []string) error {
 		if *asJSON {
 			return errors.Join(printJSON(newSentJSON(res)), err)
 		}
-		fmt.Println(res.Head())
-		for _, line := range res.Lines {
-			fmt.Println(line)
-		}
+		fmt.Println(res.Report())
 	}
 	return err
 }

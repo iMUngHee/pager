@@ -413,6 +413,17 @@ the sending session's tool.
 `pager attach` is handled by the hook — you need it only when writing by hand
 without registering hooks.
 
+**For agent mail**, aim for one request or result in the first 50 characters.
+“Please review the 2 failed login tests.” works as a first line. Put a shared
+path on the next line. Keep numbers, uncertainties and exact quotes. Use
+`task` and `kind` without repeating those labels in the body.
+
+For local agent mail over 500 characters with a blank first line or one longer
+than 50 characters, the sender's text result includes the character count and
+a suggestion for next time. Counts use Unicode code points. This never blocks
+a send or changes the body. The tip is absent for personal mail, automation,
+signed approvals, relay traffic, retries of stored events and `--json` output.
+
 **Flags may come before or after.** `pager send hica "body" --human` and
 `pager send --human hica "body"` are the same. To put a word identical to a
 flag name in the body, cut with `--`:

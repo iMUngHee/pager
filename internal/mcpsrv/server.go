@@ -69,14 +69,10 @@ func (s *Server) register() {
 	s.mcp.AddTool(
 		mcp.NewTool("msg_send",
 			mcp.WithDescription(
-				"Leave a message for another agent session. The recipient sees it the next time their session is active — "+
-					"there is no interruption and no delivery receipt. Address them by alias, session id, or pm task ref; "+
-					"a session in another store is name@peer, which is queued here and carried by the relay."),
-			mcp.WithString("target", mcp.Required(),
-				mcp.Description("Who to page: an alias, a session id, a pm ref, a unique fragment of an alias, "+
-					"or name@peer for a session in a registered peer store.")),
-			mcp.WithString("body", mcp.Required(),
-				mcp.Description("What to tell them. Long bodies are truncated on delivery.")),
+				"Send mail for the recipient's next activity. No read receipt. A relay carries mail to other stores."),
+			mcp.WithString("target", mcp.Required(), mcp.Description("Alias, session id, pm ref, unique alias fragment or name@peer.")),
+			mcp.WithString("body", mcp.Required(), mcp.Description(dispatch.AgentWritingGuide+
+				" Try “Review 2 failures in build.log.” Hook previews may be cut short.")),
 			mcp.WithString("label",
 				mcp.Description("How the recipient sees you. Defaults to your own alias.")),
 			mcp.WithString("task", mcp.Description("Optional stable task scope; different tasks do not share loop suspicion.")),
@@ -211,11 +207,7 @@ func (s *Server) handleSend(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		}
 		return failed(err), nil
 	}
-	out := res.Head()
-	for _, line := range res.Lines {
-		out += "\n" + line
-	}
-	return mcp.NewToolResultText(out), nil
+	return mcp.NewToolResultText(res.Report()), nil
 }
 
 // handleRoster answers who is reachable.

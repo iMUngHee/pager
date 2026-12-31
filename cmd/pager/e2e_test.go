@@ -1067,3 +1067,35 @@ func TestShowAndAfter(t *testing.T) {
 		}
 	}
 }
+
+func TestBriefAdviceIsOnlyForTheSender(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PAGER_DB", filepath.Join(dir, "msg.db"))
+	mustRun(t, "attach", "--session", "sender", "--tool", "codex", "--root", dir)
+	mustRun(t, "attach", "--session", "reader", "--tool", "claude", "--root", dir)
+	mustRun(t, "alias", "--session", "reader", "review")
+	body := strings.Repeat("봄", 501)
+	for _, tc := range []struct {
+		label, body string
+		flags       []string
+		hint        bool
+	}{
+		{"long", body, []string{"--session", "sender", "--event", "same"}, true},
+		{"retry", body, []string{"--session", "sender", "--event", "same"}, false},
+		{"at limit", strings.Repeat("봄", 500), []string{"--session", "sender"}, false},
+		{"short lead", strings.Repeat("봄", 50) + "\r\n" + body, []string{"--session", "sender"}, false},
+		{"long lead", strings.Repeat("봄", 51) + "\n" + body, []string{"--session", "sender"}, true},
+		{"separator", "Please review.\u2028" + body, []string{"--session", "sender"}, false},
+		{"human", body, []string{"--human"}, false},
+		{"timer", body, []string{"--automation", "timer"}, false},
+		{"program", body, []string{"--session", "sender", "--json"}, false},
+	} {
+		got := mustRun(t, append([]string{"send", "review", tc.body}, tc.flags...)...)
+		if strings.Contains(got, "Next time") != tc.hint || strings.Contains(got, "봄") {
+			t.Errorf("%s: unexpected response %q", tc.label, got)
+		}
+	}
+	if got := mustRun(t, "show", "1", "--session", "reader"); !strings.Contains(got, body) || strings.Contains(got, "Next time") {
+		t.Errorf("body changed: %q", got)
+	}
+}

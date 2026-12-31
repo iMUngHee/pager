@@ -128,3 +128,9 @@ Windows 11 26300 x64, Go 1.27.5, 2026-12-26, on scratch stores and an isolated
   Compared exported messages and outgoing relay bytes against 0.15.0. No live
   peer was contacted. Timings cover local processing only.
 - macOS arm64 and Windows amd64: local cross-vet only. Native tests run in CI.
+
+## Agent writing guidance (0.15.2)
+
+- Linux amd64: exercised the CLI and MCP over stdio on an isolated database.
+  Checked Unicode counts, full delivery, retries and machine-readable output.
+- macOS arm64 and Windows amd64: local cross-vet only. Native tests run in CI.

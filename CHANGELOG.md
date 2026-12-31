@@ -18,6 +18,20 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.15.2 — 2026-12-31
+
+### Changed
+
+- `pager send --help` and MCP `msg_send` suggest leading agent mail with
+  one short request or result. When a long local message lacks a short
+  first line, only the sender sees a character count and a writing tip.
+  The full text is stored as written. No extra round trip is required.
+
+### Upgrading
+
+The database, relay, JSON output and tool arguments are unchanged. Existing
+sessions can keep running. Reconnect an MCP server to see the new guidance.
+
 ## 0.15.1 — 2026-12-31
 
 ### Changed

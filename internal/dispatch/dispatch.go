@@ -10,6 +10,8 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/iMUngHee/pager/internal/approval"
 	"github.com/iMUngHee/pager/internal/deliver"
@@ -47,11 +49,45 @@ type Result struct {
 	// Lines are the notes that follow Head, in order. Empty when there is
 	// nothing to add.
 	Lines []string
+	// Writing advice belongs to the sender, outside the machine-readable notes.
+	advice string
 }
 
 // Head is the first line both front ends print for a send.
 func (r Result) Head() string {
 	return fmt.Sprintf("sent #%d to %s (hop %d, %s)", r.Sent.ID, display.Line(r.Address), r.Sent.Hop, display.Line(r.Sent.Origin))
+}
+
+// Report renders a text send result for the CLI and MCP.
+func (r Result) Report() string {
+	out := r.Head()
+	for _, line := range r.Lines {
+		out += "\n" + line
+	}
+	if r.advice != "" {
+		out += "\n" + r.advice
+	}
+	return out
+}
+
+// AgentWritingGuide is shown at composition time, before a message is stored.
+const AgentWritingGuide = "For agent mail, put one request or result on the first line (aim for 50 chars). " +
+	"Skip recaps. Link shared evidence. Keep numbers, uncertainty and exact quotes."
+
+func writingAdvice(body string) string {
+	const longBody = 500
+	if len(body) <= longBody {
+		return ""
+	}
+	n := utf8.RuneCountInString(body)
+	if n <= longBody {
+		return ""
+	}
+	lead := strings.TrimSpace(display.BodyLines(body)[0])
+	if lead != "" && utf8.RuneCountInString(lead) <= 50 {
+		return ""
+	}
+	return fmt.Sprintf("%d chars. Next time put the request or result in the first 50.", n)
 }
 
 // Send resolves req.Target, writes the message and reports on it.
@@ -170,6 +206,9 @@ func send(ctx context.Context, st *store.Store, req Request, on hosts) (Result, 
 		// The poke names the person even when they borrow a session or a label,
 		// so that no reader takes their mail for that session's.
 		tool = store.ToolHuman
+	}
+	if !sent.Existing && !req.ApprovalWanted && req.Reply.Store == "" && (tool == sessionref.Claude || tool == sessionref.Codex) {
+		res.advice = writingAdvice(req.Body)
 	}
 	woke := on.wake(ctx, found.SessionID, wake.PokeBody(found.Alias, label, tool))
 

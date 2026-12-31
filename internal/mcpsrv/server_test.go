@@ -1102,3 +1102,26 @@ func TestListByIDAndAfter(t *testing.T) {
 		t.Errorf("remaining: %s", got)
 	}
 }
+
+func TestBriefAdviceForAgentMail(t *testing.T) {
+	st := newStore(t)
+	seed(t, st, "writer", "from-box")
+	seed(t, st, "reader", "to-box")
+	t.Setenv("PAGER_SESSION", "writer")
+	s := start(t, st)
+	tools, _ := json.Marshal(s.call(2, "tools/list", map[string]any{}))
+	if !strings.Contains(string(tools), "first line (aim for 50 chars)") {
+		t.Error("msg_send lacks first-line guidance")
+	}
+	body := strings.Repeat("가", 501)
+	for i, b := range []string{body, "Review the 2 failures.\n" + body} {
+		resp := s.call(i+3, "tools/call", map[string]any{"name": "msg_send", "arguments": map[string]any{"target": "to-box", "body": b}})
+		if isError(t, resp) {
+			t.Fatal(text(t, resp))
+		}
+		got := text(t, resp)
+		if strings.Contains(got, "501 chars") != (i == 0) || strings.Contains(got, "가") {
+			t.Errorf("response %d: %q", i, got)
+		}
+	}
+}
