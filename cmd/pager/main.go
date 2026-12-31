@@ -11,9 +11,9 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
-	"text/tabwriter"
 
 	"github.com/iMUngHee/pager/internal/clock"
 	"github.com/iMUngHee/pager/internal/deliver"
@@ -34,21 +34,21 @@ type command struct {
 }
 
 var commands = []command{
-	{"send", "<target> <body> [--human | --automation <name>] [--session <id>] [--label <name>] [--expect-session <id>] [--ask-approval] [--in-reply-to <store>/<id> [--decision approve|decline --signed-at <ms> --signature <base64>]] [--json]", "Leave a message for another session", send},
+	{"send", "<target> <body> [--human | --automation <name>] [--session <id>] [--label <name>] [--task <scope>] [--kind <kind>] [--activity <state>] [--progress <text>] [--event <id>] [--expect-session <id>] [--ask-approval] [--in-reply-to <store>/<id> [--decision approve|decline --signed-at <ms> --signature <base64>]] [--json]", "Leave a message for another session", send},
 	{"attach", "[--session <id>] [--tool <tool>] [--root <dir>] [--pm-ref <ref>]", "Register this session as a delivery target", attach},
 	{"alias", "<name> [--session <id>]", "Point a short name at a session", alias},
 	{"claim", "<name> [--session <id>] [--allow-unknown]", "Take over an unheld or proven-gone inbox", claim},
 	{"show", "<id> [--json] [--session <id>]", "Show one whole inbox message without marking it read", show},
 	{"ls", "[--after <id>] [--waiting] [--expired] [--json] [--session <id>]", "List messages addressed to this session", list},
-	{"read", "<id>... [--undo] [--session <id>]", "Mark messages in this session's inbox as read, or as unread again", read},
+	{"read", "<id>... [--undo] [--session <id>]", "Mark inbox messages read or undo a read", read},
 	{"wait", "--after <id> [--timeout d] [--session <id>]", "Wait until new mail comes to this session, for an app", waitCmd},
 	{"approval", "", "Show whose signed answers count as an approval on this machine", approvalCmd},
 	{"inbox", "", "List every inbox with mail waiting in it", inbox},
-	{"who", "[--all] [--json]", "List recent or runtime-confirmed sessions; --all includes history", who},
+	{"who", "[--all] [--json]", "List current sessions or include history with --all", who},
 	{"whoami", "[--session <id>] [--json]", "Show the session this invocation resolves to", whoami},
 	{"export", "", "Write every stored message to stdout as JSONL", export},
 	{"prune", "[--dry-run]", "Delete messages past the retention window", prune},
-	{"hook", "<event>", "Hook adapter: deliver pending messages on stdout", hookCmd},
+	{"hook", "<event>", "Deliver pending messages to a hook", hookCmd},
 	{"mcp", "", "Serve the MCP stdio server", serveMCP},
 	{"peer", "add <name> --store <id> | ls [--json] | rm <name> [--force] | rebind <name> --store <id>", "Manage the stores this one relays with", peerCmd},
 	{"version", "", "Print the pager version and the build it came from", versionCmd},
@@ -96,7 +96,7 @@ func versionCmd(args []string) error {
 }
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if err := run(os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 		// Agents read this too, and it may quote what another session stored.
 		fmt.Fprintf(os.Stderr, "pager: %s\n", display.Line(err.Error()))
 		os.Exit(exitCode(err))
@@ -128,6 +128,9 @@ func run(argv []string) error {
 	}
 	switch argv[0] {
 	case "-h", "--help", "help":
+		if len(argv) == 2 {
+			return commandHelp(os.Stdout, argv[1])
+		}
 		usage(os.Stdout)
 		return nil
 	case "--version":
@@ -140,16 +143,4 @@ func run(argv []string) error {
 	}
 	usage(os.Stderr)
 	return fmt.Errorf("unknown command %q", argv[0])
-}
-
-func usage(w *os.File) {
-	fmt.Fprint(w, "pager — message delivery between coding-agent sessions.\n\n"+
-		"Usage:\n  pager <command> [flags]\n\nCommands:\n")
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	for _, c := range commands {
-		fmt.Fprintf(tw, "  %s %s\t%s\n", c.name, c.args, c.summary)
-	}
-	tw.Flush()
-	fmt.Fprint(w, "\nSession binding: see docs/session-binding.md.\n"+
-		"A send with no resolvable session is rejected unless --human or --automation is given.\n")
 }

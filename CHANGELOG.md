@@ -18,6 +18,21 @@ Entries 0.1.0 to 0.5.0 were written on 2026-11-04 from the commit history.
 pager had no versions then, so their boundaries were drawn afterwards along
 the history's natural stages. The MCP server reported `0.1.0` throughout.
 
+## 0.15.5 — 2026-12-31
+
+### Changed
+
+- `pager --help` lists commands and descriptions in 80 columns. Run
+  `pager help send` or `pager help <command>` to see the arguments.
+- In a terminal, `pager ls` fits names and first lines to the available
+  columns. Use `pager show <id>` for the full message. Piped listings and
+  JSON retain their full content.
+
+### Upgrading
+
+The store and relay protocol are unchanged. Older binaries can open the
+same store. The next invocation uses the new output without a restart.
+
 ## 0.15.4 — 2026-12-31
 
 ### Fixed

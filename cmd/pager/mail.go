@@ -27,7 +27,7 @@ func send(args []string) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "Usage: pager send <target> <body> [flags]")
-		fmt.Fprintln(fs.Output(), dispatch.AgentWritingGuide)
+		writeWords(fs.Output(), dispatch.AgentWritingGuide, 0, helpWidth(os.Stderr))
 		fs.PrintDefaults()
 	}
 	session := fs.String("session", "", "sending session id")
@@ -35,11 +35,11 @@ func send(args []string) error {
 	automation := fs.String("automation", "", "local send-only automation name; no session registration")
 	label := fs.String("label", "", "how the recipient sees the sender")
 	task := fs.String("task", "", "optional cooperative task scope")
-	kind := fs.String("kind", "update", "update, result, failure, or release; important events bypass wake pauses")
-	activity := fs.String("activity", "unknown", "working, idle, or unknown; only affirm idle when no work is running")
+	kind := fs.String("kind", "update", "update (can pause), result, failure or release")
+	activity := fs.String("activity", "unknown", "working, idle (no work running) or unknown")
 	progress := fs.String("progress", "", "real tool/test/artifact checkpoint, not a per-message counter")
 	event := fs.String("event", "", "stable event ID for retry idempotency")
-	expect := fs.String("expect-session", "", "send only if this session still holds the name; otherwise store nothing and exit 4")
+	expect := fs.String("expect-session", "", "send only to this holder, else store nothing and exit 4")
 	ask := fs.Bool("ask-approval", false, "ask the person for a signed answer; needs a session")
 	inReplyTo := fs.String("in-reply-to", "", "the question this answers, as <origin_store>/<origin_id>")
 	decision := fs.String("decision", "", "approve or decline; with --signed-at and --signature")
@@ -223,20 +223,7 @@ func printMail(session string, sel deliver.Selection, asJSON bool) error {
 		}
 		return nil
 	}
-	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tINBOX\tFROM\tSTATE\tBODY")
-	for _, m := range messages {
-		fmt.Fprintf(tw, "#%d\t%s\t%s\t%s\t%s\n", m.ID, display.Line(m.Alias), display.Label(m.Sender), m.State(), firstLine(m.Body))
-		if m.PauseReason != "" {
-			fmt.Fprintf(tw, "\t\t\t\t%s\n", deliver.PauseSummary(m.PauseReason))
-		}
-		// Under the BODY column, on a row with no id: a row pager did not write
-		// cannot look like this one.
-		if line := deliver.ProvenanceLine(m.SrcPeer, m.SrcFrom); line != "" {
-			fmt.Fprintf(tw, "\t\t\t\t%s\n", line)
-		}
-	}
-	return tw.Flush()
+	return writeListing(os.Stdout, messages, terminalWidth(os.Stdout))
 }
 
 // read marks messages in this session's inbox as read.

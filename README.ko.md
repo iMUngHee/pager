@@ -114,7 +114,8 @@ pager whoami                       # 내 세션과 내 이름
 | `pager who --all` | 현재 상태를 확인하지 못한 과거 세션까지 보기 |
 | `pager send <이름> "…"` | 보내기 |
 | `pager send <이름>@<peer> "…"` | 다른 저장소의 세션에게 보내기 (relay가 실어 나른다) |
-| `pager ls` | 내 앞으로 온 것 |
+| `pager --help` | 명령 목록. 보내기 옵션은 `pager help send`로 확인한다. |
+| `pager ls` | 받은 편지 미리보기. 창이 좁으면 이름과 첫 줄을 줄여서 보여 준다. |
 | `pager show 12` | 내 수신함의 12번 편지를 읽음 표시 없이 끝까지 보기 |
 | `pager ls --after 12` | 이 저장소에서 번호가 12보다 큰 편지만 보기 |
 | `pager ls --waiting` | 아직 아무도 챙기지 않은 것 |

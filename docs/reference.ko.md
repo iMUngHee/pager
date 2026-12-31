@@ -140,6 +140,11 @@ suzu  claude  ~/.config  live  4m ago    unknown  zsh 자동완성 추가
 
 ## 명령 전체
 
+`pager --help`로 명령 목록을 보고 `pager help <명령>`으로 인자를 확인한다.
+터미널에서 `pager ls`는 창 너비에 맞춰 편지를 미리 보여 준다. 이름이나 첫 줄이
+길거나 본문이 여러 줄이면 말줄임표가 붙는다. 전체 내용은 `pager show <번호>`로
+확인한다. 파이프로 보내면 첫 줄 전체가 나오고 JSON에는 본문 전체가 들어간다.
+
 README의 표는 자주 쓰는 것만 담았다. 전부는 이것이다.
 
 ```bash

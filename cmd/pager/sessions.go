@@ -89,7 +89,7 @@ func claim(args []string) error {
 func attach(args []string) error {
 	fs := flag.NewFlagSet("attach", flag.ContinueOnError)
 	session := fs.String("session", "", "session id (required unless PAGER_SESSION is set)")
-	tool := fs.String("tool", "", "host tool: claude or codex, or human for a person's inbox (default: the detected host)")
+	tool := fs.String("tool", "", "claude, codex or human (defaults to the detected host)")
 	root := fs.String("root", "", "workspace root (default: the working directory)")
 	pmRef := fs.String("pm-ref", "", "optional KEY/id to address this session by")
 	if err := fs.Parse(permute(fs, args)); err != nil {

@@ -148,3 +148,12 @@ With both database connections open, the Windows CI runner received
 no log write event within three seconds. The same test passed on
 Linux and macOS. Windows now uses a periodic recheck in that test and
 in relay wait. This does not measure idle CPU on Windows.
+
+## Terminal previews (0.15.5)
+
+Linux, Go 1.27.5. In a pseudo-terminal at 40, 60, 76, 80 and 120 columns,
+the command list, send synopsis and 206-message inbox fit the width. At 80
+columns the longest help line went from 301 cells to 74. Piped listings,
+JSON listings, exports and individual messages matched the previous build
+byte for byte on the same sample. Windows and macOS received cross-vet
+checks. Native terminal rendering there remains untested.

@@ -120,7 +120,8 @@ states the exact terms.
 | `pager who --all` | Include session history whose current presence is unknown. |
 | `pager send <name> "…"` | Send. |
 | `pager send <name>@<peer> "…"` | Send to a session in another store, carried by a relay. |
-| `pager ls` | What came to me. |
+| `pager --help` | List commands. Use `pager help send` for the arguments to a command. |
+| `pager ls` | Preview incoming mail. A terminal may shorten names and first lines to fit. |
 | `pager show 12` | Read one whole message in my inbox without marking it read. |
 | `pager ls --after 12` | List messages with a higher local number. |
 | `pager ls --waiting` | What nobody has picked up yet. |

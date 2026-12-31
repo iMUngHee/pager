@@ -172,6 +172,11 @@ suzu  claude  ~/.config  live  4m ago    unknown  add zsh completions
 
 ## Every command
 
+`pager --help` lists commands and `pager help <command>` shows the arguments.
+A terminal fits `pager ls` previews to its width. An ellipsis can mean a
+shortened name, a shortened line or more lines. Use `pager show <id>` for
+the full message. A pipe keeps the full first line. JSON keeps the full body.
+
 The README table covers the common ones. This is all of them.
 
 ```bash
