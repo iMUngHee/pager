@@ -75,11 +75,16 @@ func startWith(t *testing.T, st *store.Store, keys approval.Source) *session {
 	})
 
 	s := &session{t: t, in: inW, out: bufio.NewReader(outR)}
-	s.call(1, "initialize", map[string]any{
-		"protocolVersion": "2024-11-05",
+	const protocol = "2024-11-05"
+	hello := s.call(1, "initialize", map[string]any{
+		"protocolVersion": protocol,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "test", "version": "1"},
 	})
+	result, ok := hello["result"].(map[string]any)
+	if !ok || result["protocolVersion"] != protocol {
+		t.Fatalf("initialize did not negotiate %s: %v", protocol, hello)
+	}
 	s.notify("notifications/initialized")
 	return s
 }

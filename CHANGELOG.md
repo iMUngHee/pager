@@ -29,6 +29,9 @@ the history's natural stages. The MCP server reported `0.1.0` throughout.
   send reads the recipient's tool and presence in one lookup.
 - `pager relay out` resolves each sender once per batch and writes Unicode
   escapes directly. The ASCII JSON lines are byte-for-byte compatible.
+- Update the SQLite driver to 1.64.0, mcp-go to 1.10.0 and the platform
+  libraries. The module recommends Go 1.27.5 for builds and retains its
+  Go 1.26.5 minimum.
 
 ### Upgrading
 

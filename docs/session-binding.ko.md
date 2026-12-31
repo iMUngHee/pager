@@ -265,13 +265,15 @@ SELECT session_id FROM sessions
 
 | 항목 | 버전 | 근거 |
 | --- | --- | --- |
-| SQLite 드라이버 | `modernc.org/sqlite v1.50.1` | 순수 Go → CGO 불필요, 크로스 컴파일 가능 |
-| MCP SDK | `github.com/mark3labs/mcp-go v0.52.0` | stdio 서버에 필요한 최소 표면만 쓴다 |
-| syscall 래퍼 | `golang.org/x/sys v0.44.0` | darwin `SysctlKinfoProc` / linux `/proc` 파싱 / windows toolhelp 스냅샷·프로세스 시각·종료 상태 |
+| SQLite 드라이버 | `modernc.org/sqlite v1.64.0` | 순수 Go → CGO 불필요, 크로스 컴파일 가능 |
+| MCP SDK | `github.com/mark3labs/mcp-go v1.10.0` | stdio 서버에 필요한 최소 표면만 쓴다 |
+| syscall 래퍼 | `golang.org/x/sys v0.51.0` | darwin `SysctlKinfoProc` / linux `/proc` 파싱 / windows toolhelp 스냅샷·프로세스 시각·종료 상태 |
+| Windows 명명된 파이프 | `github.com/Microsoft/go-winio v0.6.4` | `internal/wake`가 Windows에서 Claude에 알림을 보낸다 |
+| WebSocket | `github.com/coder/websocket v1.8.17` | `internal/codex`가 로컬 데몬을 조회한다 |
 
-세 패키지는 각각 `internal/store`, `internal/mcpsrv`, `internal/sessionref`·`internal/wake`가
-import한다. 위 표는 버전을 올릴 때의 판단 근거다 — 특히 syscall 래퍼는 darwin·linux·windows의
-경로가 갈리므로, 올릴 때 세 플랫폼 모두에서 `internal/sessionref` 테스트를 돌려야 한다.
+SQLite 드라이버의 `go.mod`와 같은 `modernc.org/libc` 버전을 쓴다.
+`internal/sessionref`가 호스트를 찾는 방식은 운영체제마다 다르므로
+`x/sys`를 올릴 때는 Linux, macOS, Windows에서 모두 검사한다.
 
 ## 이 계약이 깨지는 조건
 

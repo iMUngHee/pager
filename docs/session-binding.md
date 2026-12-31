@@ -326,15 +326,15 @@ breaker.**
 
 | Item | Version | Rationale |
 | --- | --- | --- |
-| SQLite driver | `modernc.org/sqlite v1.50.1` | Pure Go → no CGO, cross-compiles |
-| MCP SDK | `github.com/mark3labs/mcp-go v0.52.0` | Uses only the minimum surface a stdio server needs |
-| syscall wrapper | `golang.org/x/sys v0.44.0` | darwin `SysctlKinfoProc` / linux `/proc` parsing / windows toolhelp snapshot, process times and exit status |
+| SQLite driver | `modernc.org/sqlite v1.64.0` | Pure Go → no CGO, cross-compiles |
+| MCP SDK | `github.com/mark3labs/mcp-go v1.10.0` | Uses only the minimum surface a stdio server needs |
+| syscall wrapper | `golang.org/x/sys v0.51.0` | darwin `SysctlKinfoProc` / linux `/proc` parsing / windows toolhelp snapshot, process times and exit status |
+| Windows named pipes | `github.com/Microsoft/go-winio v0.6.4` | `internal/wake` notifies Claude on Windows |
+| WebSocket | `github.com/coder/websocket v1.8.17` | `internal/codex` queries the local daemon |
 
-The three are imported by `internal/store`, `internal/mcpsrv`, and
-`internal/sessionref` / `internal/wake` respectively. The table above is the
-basis for deciding on a version bump — the syscall wrapper especially, since its
-darwin, linux and windows paths diverge, so a bump needs the
-`internal/sessionref` tests run on all three.
+Keep `modernc.org/libc` at the version in the SQLite driver's `go.mod`.
+Host detection in `internal/sessionref` differs across systems, so test
+`x/sys` updates on Linux, macOS and Windows.
 
 ## Conditions that break this contract
 
